@@ -17013,6 +17013,81 @@ class App {
     if (quit_app) quit_app();
   }
 
+  /// @brief Get the currently focused widget tracked by App
+  std::shared_ptr<Widget> focused_widget() const { return focused_widget_; }
+
+  /// @brief Set initial focus to the first visible, non-zero-sized focusable
+  /// widget under root.
+  void set_initial_focus(const std::shared_ptr<Widget> &root) {
+    if (!root) return;
+    std::vector<std::shared_ptr<Widget>> focusables;
+    collect_focusables(root, focusables);
+    if (!focusables.empty()) {
+      if (focused_widget_) focused_widget_->set_focus(false);
+      focused_widget_ = focusables[0];
+      focused_widget_->set_focus(true);
+    }
+  }
+
+  /// @brief Advance focus forward (Tab) within the active scope (top dialog or
+  /// root).
+  void focus_next(const std::shared_ptr<Widget> &root) {
+    handle_tab(root, false);
+  }
+
+  /// @brief Advance focus backward (Shift+Tab) within the active scope.
+  void focus_prev(const std::shared_ptr<Widget> &root) {
+    handle_tab(root, true);
+  }
+
+  /// @brief Synchronize focus stack when dialogs are opened or closed.
+  /// @return true if dialog_stack size changed since the last sync.
+  bool sync_dialog_focus() {
+    if (dialog_stack.size() == last_dialog_count_) return false;
+
+    if (dialog_stack.size() > last_dialog_count_) {
+      // Dialog Opened
+      auto &d = dialog_stack.back();
+
+      // Only steal focus if the dialog requests it
+      if (d->steal_focus) {
+        focus_stack_.push_back(focused_widget_);  // Save current
+
+        if (focused_widget_) focused_widget_->set_focus(false);
+        focused_widget_ = nullptr;
+
+        std::vector<std::shared_ptr<Widget>> fs;
+        collect_focusables(d, fs);
+        if (!fs.empty()) {
+          focused_widget_ = fs[0];
+          focused_widget_->set_focus(true);
+        }
+      }
+    } else {
+      // Dialog Closed - Restore Depth
+      while (focus_stack_.size() > dialog_stack.size()) {
+        std::shared_ptr<Widget> restore = focus_stack_.back();
+        focus_stack_.pop_back();
+
+        // Only restore if we are now at the top
+        if (focus_stack_.size() == dialog_stack.size()) {
+          if (focused_widget_) focused_widget_->set_focus(false);
+          focused_widget_ = restore;
+          if (focused_widget_) focused_widget_->set_focus(true);
+        }
+      }
+    }
+    last_dialog_count_ = dialog_stack.size();
+    return true;
+  }
+
+  /// @brief Hit-test the deepest visible widget at (x, y) under root.
+  std::shared_ptr<Widget> hit_test_widget(const std::shared_ptr<Widget> &root,
+                                          int x, int y,
+                                          bool only_focusable = false) {
+    return find_widget_at(root, x, y, only_focusable);
+  }
+
   void run(std::shared_ptr<Widget> root) {
     Terminal term;
     term.drainInputBuffer();  // Clear stale events from initialization
@@ -17028,68 +17103,20 @@ class App {
     current_buffer_.resize(size.first, size.second);
     previous_buffer_.resize(size.first, size.second);
 
-    // ... (rest of initialization) ...
-
-    // Skipping ahead to main loop logic
-    // ... (skipping) ...
-
-    /* Need to apply logic inside the loop, using separate replacement for
-     * reliability */
-
     // Initial focus
-    if (root) {
-      std::vector<std::shared_ptr<Widget>> focusables;
-      collect_focusables(root, focusables);
-      if (!focusables.empty()) {
-        focused_widget_ = focusables[0];
-        focused_widget_->set_focus(true);
-      }
-    }
+    set_initial_focus(root);
 
     // Sync all new timers to start roughly now
     auto now_start = std::chrono::steady_clock::now();
     for (auto &t : timers_) t.last_fire = now_start;
 
-    // Focus Stack for Dialogs
-    std::vector<std::shared_ptr<Widget>> focus_stack;
-    size_t last_dialog_count = 0;
+    // Reset focus stack for this run
+    focus_stack_.clear();
+    last_dialog_count_ = 0;
 
     while (running) {
       // Check Dialog Stack Changes for Focus Management
-      if (dialog_stack.size() != last_dialog_count) {
-        if (dialog_stack.size() > last_dialog_count) {
-          // Dialog Opened
-          auto &d = dialog_stack.back();
-
-          // Only steal focus if the dialog requests it
-          if (d->steal_focus) {
-            focus_stack.push_back(focused_widget_);  // Save current
-
-            if (focused_widget_) focused_widget_->set_focus(false);
-            focused_widget_ = nullptr;
-
-            std::vector<std::shared_ptr<Widget>> fs;
-            collect_focusables(d, fs);
-            if (!fs.empty()) {
-              focused_widget_ = fs[0];
-              focused_widget_->set_focus(true);
-            }
-          }
-        } else {
-          // Dialog Closed - Restore Depth
-          while (focus_stack.size() > dialog_stack.size()) {
-            std::shared_ptr<Widget> restore = focus_stack.back();
-            focus_stack.pop_back();
-
-            // Only restore if we are now at the top
-            if (focus_stack.size() == dialog_stack.size()) {
-              if (focused_widget_) focused_widget_->set_focus(false);
-              focused_widget_ = restore;
-              if (focused_widget_) focused_widget_->set_focus(true);
-            }
-          }
-        }
-        last_dialog_count = dialog_stack.size();
+      if (sync_dialog_focus()) {
         needs_render = true;
       }
       auto now = std::chrono::steady_clock::now();
@@ -17704,6 +17731,8 @@ class App {
   std::vector<std::function<void()>> posted_callbacks_;
 
   std::shared_ptr<Widget> focused_widget_;
+  std::vector<std::shared_ptr<Widget>> focus_stack_;
+  size_t last_dialog_count_ = 0;
 
   // Hover State
   std::shared_ptr<Widget> hovered_widget_;

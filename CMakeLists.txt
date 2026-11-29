@@ -47,6 +47,7 @@ if(CPPTUI_BUILD_TESTS)
         tests/test_layout.cpp
         tests/test_snapshots.cpp
         tests/test_widgets.cpp
+        tests/test_app_focus.cpp
     )
     add_executable(cpptui_tests ${CPPTUI_TEST_SOURCES})
     target_link_libraries(cpptui_tests PRIVATE cpptui::cpptui)
