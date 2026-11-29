@@ -609,8 +609,19 @@ inline std::string base64_encode(const std::string &input) {
 /// @brief Internal clipboard buffer for fallback operation
 inline std::string g_internal_clipboard = "";
 
+/// @brief Optional hook replacing OS clipboard copy and OSC 52 emission
+/// (useful for tests or custom integrations).
+inline std::function<void(const std::string &)> g_clipboard_copy_hook;
+
+/// @brief Optional hook replacing OS clipboard paste (useful for tests or
+/// custom integrations).
+inline std::function<std::string()> g_clipboard_paste_hook;
+
 /// @brief Copy text to system clipboard using native methods and OSC 52
-/// fallback
+/// fallback.
+/// @note If defining CPPTUI_NO_SYSTEM_CLIPBOARD to disable OS clipboard
+/// commands and OSC 52 emission, define it consistently across all translation
+/// units in a binary to avoid ODR violations in inline clipboard helpers.
 inline void copy_to_clipboard(const std::string &text) {
   static std::mutex mtx;
   std::lock_guard<std::mutex> lock(mtx);
@@ -619,6 +630,14 @@ inline void copy_to_clipboard(const std::string &text) {
   // Always save to internal clipboard first
   g_internal_clipboard = text;
 
+  if (g_clipboard_copy_hook) {
+    g_clipboard_copy_hook(text);
+    return;
+  }
+
+#ifdef CPPTUI_NO_SYSTEM_CLIPBOARD
+  return;
+#else
   bool success = false;
 #ifdef _WIN32
   // Windows: clip command
@@ -675,11 +694,19 @@ inline void copy_to_clipboard(const std::string &text) {
   std::string encoded = base64_encode(text);
   // OSC 52 ; c ; <base64> BEL
   std::cout << "\033]52;c;" << encoded << "\x07" << std::flush;
+#endif
 }
 
 /// @brief Retrieve text from system clipboard using native tools
 /// @return The string content of the clipboard, or empty if failed
 inline std::string paste_from_clipboard() {
+  if (g_clipboard_paste_hook) {
+    return g_clipboard_paste_hook();
+  }
+
+#ifdef CPPTUI_NO_SYSTEM_CLIPBOARD
+  return g_internal_clipboard;
+#else
   std::string result;
   bool success = false;
   char buffer[128];
@@ -763,8 +790,8 @@ inline std::string paste_from_clipboard() {
   if (!success || result.empty()) {
     return g_internal_clipboard;
   }
-
   return result;
+#endif
 }
 
 /// @brief alignment options for text and widgets
@@ -2123,9 +2150,21 @@ class VTParser {
 /// polling
 class Terminal {
  public:
+  /// @brief Optional override for has_utf8() (useful in tests):
+  /// -1 = auto-detect from environment, 0 = force ASCII, 1 = force UTF-8.
+  inline static int utf8_override_ = -1;
+
+  /// @brief Override UTF-8 detection (-1 = auto, 0 = false, 1 = true)
+  static void set_utf8_override(int mode) { utf8_override_ = mode; }
+
+  /// @brief Reset UTF-8 detection to automatic environment detection
+  static void clear_utf8_override() { utf8_override_ = -1; }
+
   /// @brief Check if the terminal environment supports UTF-8
   /// @return true if UTF-8 is supported
   static bool has_utf8() {
+    if (utf8_override_ == 0) return false;
+    if (utf8_override_ > 0) return true;
 #ifdef _WIN32
     return GetConsoleOutputCP() == 65001;
 #else
@@ -2369,15 +2408,30 @@ class Terminal {
   /// @return A pair containing {width, height}
   static std::pair<int, int> getSize() {
 #ifdef _WIN32
-    CONSOLE_SCREEN_BUFFER_INFO csbi;
-    GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi);
-    return {csbi.srWindow.Right - csbi.srWindow.Left + 1,
-            csbi.srWindow.Bottom - csbi.srWindow.Top + 1};
+    CONSOLE_SCREEN_BUFFER_INFO csbi = {};
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+      int w = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+      int h = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+      if (w > 0 && h > 0) return {w, h};
+    }
 #else
-    struct winsize w;
-    ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
-    return {w.ws_col, w.ws_row};
+    struct winsize w = {};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0 && w.ws_col > 0 &&
+        w.ws_row > 0) {
+      return {w.ws_col, w.ws_row};
+    }
 #endif
+    int env_cols = 0;
+    int env_rows = 0;
+    if (const char *c = std::getenv("COLUMNS")) {
+      int v = std::atoi(c);
+      if (v > 0) env_cols = v;
+    }
+    if (const char *r = std::getenv("LINES")) {
+      int v = std::atoi(r);
+      if (v > 0) env_rows = v;
+    }
+    return {env_cols, env_rows};
   }
 
   /// @brief Render buffer differences using batched output for optimal
@@ -7211,10 +7265,10 @@ class Container : public Widget {
     }
   }
 
-  virtual int get_child_fixed_height_contribution(int max_h, int sum_h) const {
+  virtual int get_child_fixed_height_contribution(int max_h, int) const {
     return max_h;
   }
-  virtual int get_child_fixed_width_contribution(int max_w, int sum_w) const {
+  virtual int get_child_fixed_width_contribution(int max_w, int) const {
     return max_w;
   }
   virtual int get_container_padding_height() const { return 0; }
@@ -7387,7 +7441,7 @@ class Vertical : public Container {
   }
 
  protected:
-  int get_child_fixed_height_contribution(int max_h, int sum_h) const override {
+  int get_child_fixed_height_contribution(int, int sum_h) const override {
     return sum_h;
   }
 };
@@ -7433,7 +7487,7 @@ class Horizontal : public Container {
   }
 
  protected:
-  int get_child_fixed_width_contribution(int max_w, int sum_w) const override {
+  int get_child_fixed_width_contribution(int, int sum_w) const override {
     return sum_w;
   }
 };
@@ -7628,7 +7682,7 @@ class ScrollableVertical : public Container {
   std::string scrollbar_thumb_char = "\u2588";  // Unicode Full Block
 
  protected:
-  int get_child_fixed_height_contribution(int max_h, int sum_h) const override {
+  int get_child_fixed_height_contribution(int, int sum_h) const override {
     return sum_h;
   }
 };
@@ -12076,8 +12130,6 @@ class ScatterChart : public ChartBase {
 
     // Draw Y Labels
     if (has_y_labels) {
-      int line_height = plot_height;
-
       // Max
       std::string s_max = format_y_label(y_max);
       for (int i = 0; i < std::min((int)s_max.size(), y_label_width); ++i) {
