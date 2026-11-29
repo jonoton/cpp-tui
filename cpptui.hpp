@@ -2444,9 +2444,10 @@ class Terminal {
     return {env_cols, env_rows};
   }
 
-  /// @brief Render buffer differences using batched output for optimal
-  /// performance
-  void render(const Buffer &current, const Buffer &previous) {
+  /// @brief Compute the ANSI escape sequence diff from previous to current
+  /// buffer without performing terminal I/O.
+  static std::string diff_buffers(const Buffer &current,
+                                  const Buffer &previous) {
     std::string output;
     output.reserve(current.width() * current.height() * 30);
 
@@ -2504,6 +2505,14 @@ class Terminal {
         const Cell &prevCell = previous.get(x, y);
 
         if (currCell != prevCell) {
+          // Skip continuation placeholder cells of wide characters (empty
+          // content); emitting zero bytes would otherwise advance cur_x without
+          // moving the terminal cursor.
+          if (currCell.content.empty()) {
+            cur_x = -1;
+            continue;
+          }
+
           // Position cursor (skip if already there from previous write)
           if (cur_x != x || cur_y != y) {
             appendCursorMove(x, y);
@@ -2555,9 +2564,14 @@ class Terminal {
     }
 
     output += "\033[0m";  // Reset attributes
+    return output;
+  }
 
+  /// @brief Render buffer differences using batched output for optimal
+  /// performance
+  void render(const Buffer &current, const Buffer &previous) {
     // Single write and flush for entire frame
-    write(output);
+    write(diff_buffers(current, previous));
     flush();
   }
 
