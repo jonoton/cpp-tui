@@ -42,7 +42,7 @@
 namespace cpptui {
 
 constexpr int VERSION_MAJOR = 1;
-constexpr int VERSION_MINOR = 18;
+constexpr int VERSION_MINOR = 19;
 constexpr int VERSION_PATCH = 0;
 
 inline std::string version() {
