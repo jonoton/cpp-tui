@@ -88,7 +88,7 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE cpptui::cpptui)
 ```
 
-> When `cpp-tui` is included as a subproject via `add_subdirectory` or `FetchContent`, its built-in example executables are disabled by default. To build the examples anyway, pass `-DCPPTUI_BUILD_EXAMPLES=ON` to CMake.
+> When `cpp-tui` is included as a subproject via `add_subdirectory` or `FetchContent`, its built-in examples and unit tests are disabled by default. Pass `-DCPPTUI_BUILD_EXAMPLES=ON` or `-DCPPTUI_BUILD_TESTS=ON` to enable them.
 {: .callout .callout-note}
 
 ---
@@ -216,6 +216,34 @@ cmake --build build
 | `shadow_test` | Menu drop-shadow rendering over different backgrounds |
 | `hello_world` | Minimal custom widget with a theme switcher |
 | `version_check` | Prints `cpptui::version()` and the version macros |
+
+---
+
+### Running Tests
+
+The repository includes a CMake/CTest unit and golden-snapshot test suite (using vendored `doctest`, with ASan/UBSan enabled by default) plus a PTY smoke runner for all example binaries:
+
+```bash
+./scripts/test.sh                      # Linux / macOS: build & run unit + snapshot tests
+./scripts/test.sh -tc="*VTParser*"     # Run a filtered subset of tests
+./scripts/test.sh --ctest              # Run via ctest --output-on-failure
+./scripts/test.sh --update-snapshots   # Regenerate tests/snapshots/*.txt golden files
+./scripts/smoke.sh                     # Linux / macOS: build & PTY smoke-test all examples
+```
+
+On Windows PowerShell:
+
+```powershell
+.\scripts\test.ps1
+.\scripts\test.ps1 -CTest
+.\scripts\test.ps1 -NoSanitize
+```
+
+| CMake Option | Default | Description |
+|--------------|---------|-------------|
+| `CPPTUI_BUILD_TESTS` | `OFF` | Build the `cpptui_tests` unit/snapshot target |
+| `CPPTUI_SANITIZE` | `OFF` | Enable ASan/UBSan (GCC/Clang) or ASan (MSVC) on `cpptui_tests` |
+| `CPPTUI_FUZZ` | `OFF` | Build the Clang libFuzzer target (`fuzz_vtparser`) |
 
 ---
 

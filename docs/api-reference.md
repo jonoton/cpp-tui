@@ -1066,12 +1066,15 @@ tree->on_submit = [](TreeNode* node) { /* double-click or Enter */ };
 |-------------------|------|-------------|
 | `label` | `string` | Display text |
 | `children` | `vector<TreeNode>` | Nested children |
+| `has_children` | `bool` | Marks a node as expandable even when `children` is populated lazily on `on_expand` |
 | `expanded` | `bool` | Current expansion state |
 | `icon` | `string` | Per-node custom icon |
 | `color` | `Color` | Per-node custom color |
 
-| Callback | Description |
-|----------|-------------|
+| Method / Callback | Description |
+|-------------------|-------------|
+| `node.is_expandable()` | Returns `true` if `has_children` is set or `children` is non-empty |
+| `tree->clear_selection()` | Clears the active selection (call before replacing `root_nodes`) |
 | `on_select` | Selection changes |
 | `on_submit` | Enter/Space or double-click |
 | `on_expand` / `on_collapse` | Node toggled |
@@ -1405,7 +1408,7 @@ explorer->on_file_selected = [](const std::string& path) {
 |----------|------|-------------|
 | `on_file_selected` | `function<void(string)>` | File selection callback |
 
-**Features:** Expand/collapse directories · Folder and file icons (Nerd Fonts / Unicode) · Directories sorted first
+**Features:** Lazy subdirectory loading on expand · Expand/collapse directories · Folder and file icons (Nerd Fonts / Unicode) · Directories sorted first
 
 <p class="back-to-top"><a href="#api-reference">↑ Back to top</a></p>
 
@@ -1440,23 +1443,27 @@ Color hsv = Color::hsv_to_rgb(0.6, 0.8, 1.0);
 
 #### UTF-8 and Wide Character Utilities
 
-Built-in support for Unicode and wide characters (CJK, emoji, etc.). Most functions are part of the `TextHelper` utility class, though many have standalone aliases in the `cpptui` namespace for convenience.
+Built-in support for Unicode grapheme clusters and wide characters (CJK, combining marks, ZWJ emoji sequences, skin-tone modifiers, flags, keycaps). Most functions live on `TextHelper`, with standalone aliases in the `cpptui` namespace for convenience.
 
 | Function | Description |
 |----------|-------------|
-| `TextHelper::utf8_decode_codepoint(str, pos, out_cp, out_len)` | Decode a UTF-8 character at position |
-| `TextHelper::char_display_width(codepoint)` | Terminal display width: `0` (combining), `1` (narrow), `2` (wide) |
-| `TextHelper::utf8_display_width(str)` | Total display width of a UTF-8 string |
-| `TextHelper::utf8_substr(str, start, count)` | Safe UTF-8 substring by character index |
-| `TextHelper::count_codepoints(str)` | Count number of UTF-8 characters in a string |
-| `TextHelper::utf8_char_byte_length(str, pos)` | Get byte length of UTF-8 character at position |
-| `TextHelper::prepare_text_for_render(str)` | Pre-process text into `CharInfo` vector |
-| `TextHelper::visual_to_char_pos(chars, x)`| Convert visual X to character index |
-| `TextHelper::char_to_byte_pos(str, idx)` | Convert character index to byte offset |
+| `TextHelper::utf8_decode_codepoint(str, pos, out_cp, out_len)` | Decode a single UTF-8 codepoint at byte offset `pos` |
+| `TextHelper::utf8_next_grapheme(str, pos, out_byte_len, out_width)` | Decode the next grapheme cluster (combining marks, ZWJ emoji, modifiers, flags, keycaps) and its display width |
+| `TextHelper::char_display_width(codepoint)` | Terminal display width of one codepoint: `0` (combining/control), `1` (narrow), `2` (wide) |
+| `TextHelper::utf8_display_width(str)` | Total terminal cell width of a UTF-8 string (grapheme-aware) |
+| `TextHelper::utf8_substr(str, start, count)` | Safe UTF-8 substring by grapheme cluster index |
+| `TextHelper::count_graphemes(str)` | Count grapheme clusters in a string |
+| `TextHelper::count_codepoints(str)` | Count raw Unicode codepoints in a string |
+| `TextHelper::utf8_char_byte_length(str, pos)` | Get byte length of UTF-8 codepoint at byte offset `pos` |
+| `TextHelper::prepare_text_for_render(str)` | Pre-process text into a grapheme-cluster `CharInfo` vector |
+| `TextHelper::visual_to_char_pos(chars, x)` | Convert visual column X to grapheme cluster index |
+| `TextHelper::char_to_byte_pos(str, idx)` | Convert grapheme cluster index to byte offset |
+| `TextHelper::byte_to_char_pos(str, byte_offset)` | Convert byte offset to grapheme cluster index |
 
 ```cpp
-std::string text = "Hello中文🎉";
-int width = cpptui::utf8_display_width(text); // Returns 11 (5 + 4 + 2)
+std::string text = "Hello中文👨‍👩‍👧";
+int width = cpptui::utf8_display_width(text);       // Returns 11 (5 + 4 + 2)
+size_t clusters = TextHelper::count_graphemes(text); // Returns 8
 ```
 
 <p class="back-to-top"><a href="#api-reference">↑ Back to top</a></p>

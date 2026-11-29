@@ -18,8 +18,8 @@ This guide provides solutions for common configuration challenges with terminal 
 |----------|---------------|----------|
 | **ASCII & Latin** | 1 cell | `A`, `z`, `0`, `!`, `ñ` |
 | **CJK Ideographs** | 2 cells | `中`, `文`, `あ`, `가` |
-| **Common Emoji** | 2 cells | `🚀`, `🎉`, `📦` |
-| **Combining Marks** | 0 cells | `◌́`, `◌̂` |
+| **Emoji & ZWJ Sequences** | 2 cells | `🚀`, `🎉`, `👍🏽`, `🇺🇸`, `1️⃣`, `👨‍👩‍👧` |
+| **Combining Marks** | 0 cells (attached to base) | `é`, `◌̂` |
 
 If text appears clipped, misaligned, or overlaps neighboring borders:
 
