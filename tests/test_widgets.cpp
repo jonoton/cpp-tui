@@ -60,6 +60,15 @@ TEST_SUITE("Widgets") {
     input->on_event(make_paste("_ok"));
     CHECK(input->get_value() == "pasted_ok");
 
+    // Grapheme-atomic navigation and deletion on ZWJ emoji
+    const std::string family =
+        "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7";
+    input->set_value("a" + family + "b");
+    input->on_event(make_key(1068));  // Left (before 'b')
+    input->on_event(make_key(127));   // Backspace deletes whole ZWJ cluster
+    CHECK(input->get_value() == "ab");
+    input->set_value("pasted_ok");
+
     // Regex validation
     input->regex_pattern = "^[a-z_]+$";
     CHECK(input->is_valid());
@@ -119,6 +128,104 @@ TEST_SUITE("Widgets") {
     // Render with line numbers
     Buffer buf = render_widget(ta, 30, 6);
     CHECK(buffer_row_text(buf, 0).find("1") != std::string::npos);
+  }
+
+  TEST_CASE("Input and TextArea keep cursor aligned on mid-line combining marks and ZWJ") {
+    GlobalReset guard;
+
+    SUBCASE("Input mid-line typing combining mark and ZWJ") {
+      auto input = std::make_shared<Input>();
+      input->width = 30;
+      input->height = 1;
+      input->set_focus(true);
+
+      // Type 'e', combining acute U+0301, then 'X' in the middle of "abcd"
+      input->set_value("abcd");
+      input->on_event(make_key(KEY_LEFT));
+      input->on_event(make_key(KEY_LEFT));
+      input->on_event(make_key('e'));
+      input->on_event(make_text_key("\xCC\x81"));
+      input->on_event(make_key('X'));
+      CHECK(input->get_value() == "abe\xCC\x81Xcd");
+
+      // Type ZWJ emoji (👩 + ZWJ + 💻) then 'X' in the middle of "ab"
+      input->set_value("ab");
+      input->on_event(make_key(KEY_LEFT));
+      input->on_event(make_text_key("\xF0\x9F\x91\xA9"));
+      input->on_event(make_text_key("\xE2\x80\x8D"));
+      input->on_event(make_text_key("\xF0\x9F\x92\xBB"));
+      input->on_event(make_key('X'));
+      CHECK(input->get_value() ==
+            "a\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBBXb");
+    }
+
+    SUBCASE("Input mid-line bracketed paste and Ctrl+V paste combining mark") {
+      auto input = std::make_shared<Input>();
+      input->width = 30;
+      input->height = 1;
+      input->set_focus(true);
+
+      // Bracketed paste of combining mark merging into existing 'e' before "cd"
+      input->set_value("abecd");
+      input->on_event(make_key(KEY_LEFT));
+      input->on_event(make_key(KEY_LEFT));
+      input->on_event(make_paste("\xCC\x81"));
+      input->on_event(make_key('X'));
+      CHECK(input->get_value() == "abe\xCC\x81Xcd");
+
+      // Ctrl+V paste of combining mark merging into existing 'e' before "cd"
+      g_clipboard_paste_hook = []() { return std::string("\xCC\x81"); };
+      input->set_value("abecd");
+      input->on_event(make_key(KEY_LEFT));
+      input->on_event(make_key(KEY_LEFT));
+      input->on_event(make_key('v', true));
+      input->on_event(make_key('X'));
+      CHECK(input->get_value() == "abe\xCC\x81Xcd");
+    }
+
+    SUBCASE("TextArea mid-line typing and pasting combining marks and ZWJ") {
+      auto ta = std::make_shared<TextArea>();
+      ta->width = 30;
+      ta->height = 5;
+      ta->set_focus(true);
+
+      // Mid-line typing: cursor after 'b' in "abcd"
+      ta->set_text("abcd");
+      ta->on_event(make_key(KEY_RIGHT));
+      ta->on_event(make_key(KEY_RIGHT));
+      ta->on_event(make_key('e'));
+      ta->on_event(make_text_key("\xCC\x81"));
+      ta->on_event(make_key('X'));
+      CHECK(ta->get_text() == "abe\xCC\x81Xcd");
+
+      // Mid-line Ctrl+V paste of "e\u0301X" after 'b'
+      g_clipboard_paste_hook = []() { return std::string("e\xCC\x81X"); };
+      ta->set_text("abcd");
+      ta->on_event(make_key(KEY_RIGHT));
+      ta->on_event(make_key(KEY_RIGHT));
+      ta->on_event(make_key('v', true));
+      ta->on_event(make_key('Y'));
+      CHECK(ta->get_text() == "abe\xCC\x81XYcd");
+
+      // Mid-line bracketed paste of combining mark merging into existing 'e'
+      ta->set_text("abecd");
+      ta->on_event(make_key(KEY_RIGHT));
+      ta->on_event(make_key(KEY_RIGHT));
+      ta->on_event(make_key(KEY_RIGHT));
+      ta->on_event(make_paste("\xCC\x81"));
+      ta->on_event(make_key('X'));
+      CHECK(ta->get_text() == "abe\xCC\x81Xcd");
+
+      // Multi-line Ctrl+V paste with CRLF and combining mark
+      g_clipboard_paste_hook = []() {
+        return std::string("1\r\ne\xCC\x81");
+      };
+      ta->set_text("ab");
+      ta->on_event(make_key(KEY_RIGHT));
+      ta->on_event(make_key('v', true));
+      ta->on_event(make_key('Z'));
+      CHECK(ta->get_text() == "a1\ne\xCC\x81Zb");
+    }
   }
 
   TEST_CASE("TextList bullet, numbered, and nested rendering") {
@@ -384,6 +491,42 @@ TEST_SUITE("Widgets") {
     explorer->refresh();
     CHECK(tv->get_selected_node() == nullptr);
     render_widget(explorer, 40, 12);
+  }
+
+  TEST_CASE("ToggleSwitch and Tooltip render grapheme-aligned StyledText") {
+    GlobalReset guard;
+
+    StyledText label;
+    label.colored("e\xCC\x81", Color::Green());
+    label.colored("X", Color::Red());
+
+    auto sw = std::make_shared<ToggleSwitch>(label, true);
+    Buffer sw_buf = render_widget(sw, 20, 1);
+    // Find 'X' cell and verify it carries Red color (not shifted by combining mark)
+    bool found_sw_x = false;
+    for (int cx = 0; cx < sw_buf.width(); ++cx) {
+      if (sw_buf.get(cx, 0).content == "X") {
+        CHECK(sw_buf.get(cx, 0).fg_color == Color::Red());
+        found_sw_x = true;
+      }
+    }
+    CHECK(found_sw_x);
+
+    auto tip = std::make_shared<Tooltip>(label);
+    tip->target = sw;
+    tip->position = Tooltip::Position::Manual;
+    tip->manual_x = 0;
+    tip->manual_y = 0;
+    tip->show();
+    Buffer tip_buf = render_widget(tip, 16, 3);
+    bool found_tip_x = false;
+    for (int cx = 0; cx < tip_buf.width(); ++cx) {
+      if (tip_buf.get(cx, 1).content == "X") {
+        CHECK(tip_buf.get(cx, 1).fg_color == Color::Red());
+        found_tip_x = true;
+      }
+    }
+    CHECK(found_tip_x);
   }
 
   TEST_CASE("Tabs switching updates active tab and rendered content") {

@@ -76,6 +76,108 @@ TEST_SUITE("CorePrimitives") {
     CHECK(TextHelper::char_display_width(0xFE0F) == 0);
   }
 
+  TEST_CASE("TextHelper grapheme clusters for ZWJ emoji, modifiers, flags, and combining marks") {
+    // Family ZWJ emoji: 👨‍👩‍👧 (U+1F468 ZWJ U+1F469 ZWJ U+1F467)
+    const std::string family3 = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7";
+    // 4-person family: 👨‍👩‍👧‍👦
+    const std::string family4 = family3 + "\xE2\x80\x8D\xF0\x9F\x91\xA6";
+    // Technologist: 👨‍💻
+    const std::string tech = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x92\xBB";
+    // Rainbow flag with VS16 + ZWJ: 🏳️‍🌈
+    const std::string rainbow_flag = "\xF0\x9F\x8F\xB3\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x8C\x88";
+    // Woman scientist with skin tone: 👩🏽‍🔬
+    const std::string scientist = "\xF0\x9F\x91\xA9\xF0\x9F\x8F\xBD\xE2\x80\x8D\xF0\x9F\x94\xAC";
+    // Couple with heart (includes U+2764 + VS16): 👩‍❤️‍👨
+    const std::string couple = "\xF0\x9F\x91\xA9\xE2\x80\x8D\xE2\x9D\xA4\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x91\xA8";
+    // Thumbs up + medium skin tone: 👍🏽
+    const std::string thumbs_skin = "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD";
+    // Regional indicator flag pair: 🇺🇸 and 🇺🇸🇯🇵
+    const std::string us_flag = "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8";
+    const std::string jp_flag = "\xF0\x9F\x87\xAF\xF0\x9F\x87\xB5";
+    // Keycap sequence: 1️⃣ (1 + VS16 + U+20E3)
+    const std::string keycap1 = "1\xEF\xB8\x8F\xE2\x83\xA3";
+    // Subdivision tag flag: 🏴󠁧󠁢󠁥󠁮󠁧󠁿 (U+1F3F4 + tags)
+    const std::string england_flag =
+        "\xF0\x9F\x8F\xB4\xF3\xA0\x81\xA7\xF3\xA0\x81\xA2\xF3\xA0\x81\xA5"
+        "\xF3\xA0\x81\xAE\xF3\xA0\x81\xA7\xF3\xA0\x81\xBF";
+
+    CHECK(TextHelper::utf8_display_width(family3) == 2);
+    CHECK(TextHelper::utf8_display_width(family4) == 2);
+    CHECK(TextHelper::utf8_display_width(tech) == 2);
+    CHECK(TextHelper::utf8_display_width(rainbow_flag) == 2);
+    CHECK(TextHelper::utf8_display_width(scientist) == 2);
+    CHECK(TextHelper::utf8_display_width(couple) == 2);
+    CHECK(TextHelper::utf8_display_width(thumbs_skin) == 2);
+    CHECK(TextHelper::utf8_display_width(us_flag) == 2);
+    CHECK(TextHelper::utf8_display_width(us_flag + jp_flag) == 4);
+    CHECK(TextHelper::utf8_display_width(keycap1) == 2);
+    CHECK(TextHelper::utf8_display_width(england_flag) == 2);
+
+    // Non-emoji characters separated by ZWJ are NOT collapsed into 1 cell
+    CHECK(TextHelper::utf8_display_width("a\xE2\x80\x8D" "b") == 2);
+    // Narrow icon overrides (checkmark U+2713) separated by ZWJ do NOT collapse
+    const std::string check_zwj_check = "\xE2\x9C\x93\xE2\x80\x8D\xE2\x9C\x93";
+    CHECK(TextHelper::count_graphemes(check_zwj_check) == 3);
+    CHECK(TextHelper::utf8_display_width(check_zwj_check) == 2);
+    // Standalone ZWJ is zero-width and does not swallow following ASCII
+    CHECK(TextHelper::utf8_display_width("\xE2\x80\x8D") == 0);
+    CHECK(TextHelper::utf8_display_width("\xE2\x80\x8D" "a") == 1);
+    // Dangling ZWJ after emoji stays attached without swallowing ASCII
+    CHECK(TextHelper::utf8_display_width("\xF0\x9F\x98\x80\xE2\x80\x8D" "a") == 3);
+
+    // prepare_text_for_render, count_graphemes, count_codepoints, and utf8_substr
+    const std::string mixed = "A" + family3 + "e\xCC\x81" "Z";
+    CHECK(TextHelper::utf8_display_width(mixed) == 5);  // 1 + 2 + 1 + 1
+    CHECK(TextHelper::count_graphemes(mixed) == 4);
+    CHECK(TextHelper::count_codepoints(mixed) == 9);  // A + 5 + e + acute + Z
+
+    auto chars = TextHelper::prepare_text_for_render(mixed);
+    REQUIRE(chars.size() == 4);
+    CHECK(chars[0].content == "A");
+    CHECK(chars[0].display_width == 1);
+    CHECK(chars[1].content == family3);
+    CHECK(chars[1].display_width == 2);
+    CHECK(chars[2].content == "e\xCC\x81");
+    CHECK(chars[2].display_width == 1);
+    CHECK(chars[3].content == "Z");
+    CHECK(chars[3].display_width == 1);
+
+    CHECK(TextHelper::utf8_substr(mixed, 1, 1) == family3);
+    CHECK(TextHelper::utf8_substr(mixed, 2, 2) == "e\xCC\x81" "Z");
+
+    // char_to_byte_pos <-> byte_to_char_pos round-trip on mixed graphemes
+    for (size_t i = 0; i <= 4; ++i) {
+      size_t byte_off = TextHelper::char_to_byte_pos(mixed, i);
+      CHECK(TextHelper::byte_to_char_pos(mixed, byte_off) == i);
+    }
+    CHECK(TextHelper::byte_to_char_pos(mixed, mixed.size() + 10) == 4);
+  }
+
+  TEST_CASE("StyledText grapheme offsets stay aligned across split-cluster spans") {
+    StyledText st;
+    st.colored("e", Color::Red());
+    st.colored("\xCC\x81", Color::Green());  // combines with 'e' in span 0
+    st.colored("X", Color::Blue());
+
+    CHECK(st.plain_text() == "e\xCC\x81X");
+    const TextSpan *s0 = st.get_span_at_char(0);
+    const TextSpan *s1 = st.get_span_at_char(1);
+    REQUIRE(s0 != nullptr);
+    REQUIRE(s1 != nullptr);
+    CHECK(s0->color == Color::Red());
+    CHECK(s1->color == Color::Blue());
+    CHECK(st.get_span_at_char(2) == nullptr);
+
+    StyledText st2;
+    st2.colored("e", Color::Red());
+    st2.colored("\xCC\x81Y", Color::Green());
+    REQUIRE(st2.get_span_at_char(0) != nullptr);
+    REQUIRE(st2.get_span_at_char(1) != nullptr);
+    CHECK(st2.get_span_at_char(0)->color == Color::Red());
+    CHECK(st2.get_span_at_char(1)->color == Color::Green());
+    CHECK(st2.get_span_at_char(2) == nullptr);
+  }
+
   TEST_CASE("UndoRedoHistory push, undo, redo, branch truncation, and cap") {
     UndoRedoHistory<std::string> h;
     CHECK_FALSE(h.can_undo());

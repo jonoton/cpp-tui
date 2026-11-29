@@ -153,20 +153,52 @@ struct TextHelper {
     return true;
   }
 
+  static bool is_combining_mark(uint32_t cp) {
+    return (cp >= 0x0300 && cp <= 0x036F) ||
+           (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+           (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+           (cp >= 0x20D0 && cp <= 0x20FF) ||
+           (cp >= 0xFE20 && cp <= 0xFE2F);
+  }
+
+  static bool is_variation_selector(uint32_t cp) {
+    return (cp >= 0xFE00 && cp <= 0xFE0F) ||
+           (cp >= 0xE0100 && cp <= 0xE01EF);
+  }
+
+  static bool is_tag_char(uint32_t cp) {
+    return cp >= 0xE0020 && cp <= 0xE007F;
+  }
+
+  static bool is_skin_tone_modifier(uint32_t cp) {
+    return cp >= 0x1F3FB && cp <= 0x1F3FF;
+  }
+
+  static bool is_regional_indicator(uint32_t cp) {
+    return cp >= 0x1F1E6 && cp <= 0x1F1FF;
+  }
+
+  static bool is_emoji_base(uint32_t cp) {
+    if (cp == 0x2713 || cp == 0x2717 || cp == 0x26A0) return false;
+    return (cp >= 0x1F000 && cp <= 0x1FAFF) ||
+           (cp >= 0x2600 && cp <= 0x27BF) ||
+           (cp >= 0x231A && cp <= 0x231B) ||
+           (cp >= 0x23E9 && cp <= 0x23F3) ||
+           (cp >= 0x23F8 && cp <= 0x23FA) ||
+           cp == 0x2B50 || cp == 0x2B55;
+  }
+
+  static bool is_control_codepoint(uint32_t cp) {
+    return cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp < 0xA0);
+  }
+
   /// @brief Get display width of a codepoint
   static int char_display_width(uint32_t codepoint) {
-    if (codepoint == 0 || codepoint < 0x20 || codepoint == 0x7F ||
-        (codepoint >= 0x80 && codepoint < 0xA0))
-      return 0;
+    if (is_control_codepoint(codepoint)) return 0;
     if (codepoint == 0x00AD) return 0;  // Soft hyphen
 
     // Combining marks
-    if ((codepoint >= 0x0300 && codepoint <= 0x036F) ||
-        (codepoint >= 0x1AB0 && codepoint <= 0x1AFF) ||
-        (codepoint >= 0x1DC0 && codepoint <= 0x1DFF) ||
-        (codepoint >= 0x20D0 && codepoint <= 0x20FF) ||
-        (codepoint >= 0xFE20 && codepoint <= 0xFE2F))
-      return 0;
+    if (is_combining_mark(codepoint)) return 0;
 
     // Explicit Narrow Overrides for ambiguous symbols often used as icons
     // Checkmark (2713), Ballot X (2717), Warning Sign (26A0)
@@ -179,9 +211,7 @@ struct TextHelper {
         (codepoint >= 0x2060 && codepoint <= 0x206F) || codepoint == 0xFEFF)
       return 0;
 
-    if ((codepoint >= 0xFE00 && codepoint <= 0xFE0F) ||
-        (codepoint >= 0xE0100 && codepoint <= 0xE01EF))
-      return 0;
+    if (is_variation_selector(codepoint) || is_tag_char(codepoint)) return 0;
 
     // Wide characters
     if ((codepoint >= 0x4E00 && codepoint <= 0x9FFF) ||
@@ -217,16 +247,97 @@ struct TextHelper {
     return 1;
   }
 
+  /// @brief Decode the next grapheme cluster starting at byte offset pos
+  static bool utf8_next_grapheme(const std::string &s, size_t pos,
+                                 size_t &out_byte_len,
+                                 int &out_display_width) {
+    uint32_t cp0 = 0;
+    int len0 = 0;
+    if (!utf8_decode_codepoint(s, pos, cp0, len0)) return false;
+
+    size_t end = pos + static_cast<size_t>(len0);
+    int width = char_display_width(cp0);
+    if (width < 0) width = 0;
+
+    if (is_control_codepoint(cp0)) {
+      out_byte_len = static_cast<size_t>(len0);
+      out_display_width = 0;
+      return true;
+    }
+
+    if (is_regional_indicator(cp0)) {
+      uint32_t next_cp = 0;
+      int next_len = 0;
+      if (end < s.size() && utf8_decode_codepoint(s, end, next_cp, next_len) &&
+          is_regional_indicator(next_cp)) {
+        end += static_cast<size_t>(next_len);
+        width = 2;
+      }
+      while (end < s.size() &&
+             utf8_decode_codepoint(s, end, next_cp, next_len) &&
+             (is_variation_selector(next_cp) || is_tag_char(next_cp))) {
+        end += static_cast<size_t>(next_len);
+      }
+      out_byte_len = end - pos;
+      out_display_width = width;
+      return true;
+    }
+
+    uint32_t last_base = cp0;
+    while (end < s.size()) {
+      uint32_t next_cp = 0;
+      int next_len = 0;
+      if (!utf8_decode_codepoint(s, end, next_cp, next_len)) break;
+
+      if (is_combining_mark(next_cp) || is_variation_selector(next_cp) ||
+          is_tag_char(next_cp)) {
+        end += static_cast<size_t>(next_len);
+        if (next_cp == 0x20E3) {  // Combining Enclosing Keycap
+          width = std::max(width, 2);
+        }
+        continue;
+      }
+
+      if (is_skin_tone_modifier(next_cp) && is_emoji_base(last_base)) {
+        end += static_cast<size_t>(next_len);
+        width = std::max(width, 2);
+        continue;
+      }
+
+      if (next_cp == 0x200D && is_emoji_base(last_base)) {
+        size_t after_zwj = end + static_cast<size_t>(next_len);
+        uint32_t join_cp = 0;
+        int join_len = 0;
+        if (after_zwj < s.size() &&
+            utf8_decode_codepoint(s, after_zwj, join_cp, join_len) &&
+            is_emoji_base(join_cp)) {
+          end = after_zwj + static_cast<size_t>(join_len);
+          last_base = join_cp;
+          width = std::max(width, char_display_width(join_cp));
+          continue;
+        }
+        end = after_zwj;
+        continue;
+      }
+
+      break;
+    }
+
+    out_byte_len = end - pos;
+    out_display_width = width;
+    return true;
+  }
+
   /// @brief Calculate total display width of a string
   static int utf8_display_width(const std::string &s) {
     int width = 0;
     size_t pos = 0;
     while (pos < s.size()) {
-      uint32_t codepoint;
-      int len;
-      if (utf8_decode_codepoint(s, pos, codepoint, len)) {
-        width += char_display_width(codepoint);
-        pos += len;
+      size_t byte_len = 0;
+      int dw = 0;
+      if (utf8_next_grapheme(s, pos, byte_len, dw)) {
+        width += dw;
+        pos += byte_len;
       } else {
         pos++;
       }
@@ -274,20 +385,19 @@ struct TextHelper {
     return false;
   }
 
-  /// @brief Pre-process text into characters for rendering
+  /// @brief Pre-process text into grapheme clusters for rendering
   static std::vector<CharInfo> prepare_text_for_render(
       const std::string &text) {
     std::vector<CharInfo> chars;
     size_t pos = 0;
     while (pos < text.size()) {
-      uint32_t codepoint;
-      int byte_len;
-      if (utf8_decode_codepoint(text, pos, codepoint, byte_len)) {
+      size_t byte_len = 0;
+      int dw = 0;
+      if (utf8_next_grapheme(text, pos, byte_len, dw)) {
         CharInfo ci;
         ci.content = text.substr(pos, byte_len);
-        ci.display_width = char_display_width(codepoint);
-        if (ci.display_width < 0) ci.display_width = 0;
-        chars.push_back(ci);
+        ci.display_width = dw;
+        chars.push_back(std::move(ci));
         pos += byte_len;
       } else {
         pos++;
@@ -308,21 +418,39 @@ struct TextHelper {
     return (int)chars.size();
   }
 
-  /// @brief Convert character index to byte offset
+  /// @brief Convert grapheme character index to byte offset
   static size_t char_to_byte_pos(const std::string &text, size_t char_idx) {
     size_t pos = 0;
     size_t count = 0;
     while (pos < text.size() && count < char_idx) {
-      uint32_t cp;
-      int len;
-      if (utf8_decode_codepoint(text, pos, cp, len)) {
-        pos += len;
+      size_t byte_len = 0;
+      int dw = 0;
+      if (utf8_next_grapheme(text, pos, byte_len, dw)) {
+        pos += byte_len;
         count++;
       } else {
         pos++;
       }
     }
     return pos;
+  }
+
+  /// @brief Convert byte offset to grapheme character index
+  static size_t byte_to_char_pos(const std::string &text, size_t byte_offset) {
+    const size_t target = std::min(byte_offset, text.size());
+    size_t pos = 0;
+    size_t count = 0;
+    while (pos < target) {
+      size_t byte_len = 0;
+      int dw = 0;
+      if (utf8_next_grapheme(text, pos, byte_len, dw)) {
+        pos += byte_len;
+        count++;
+      } else {
+        pos++;
+      }
+    }
+    return count;
   }
 
   /// @brief Find word boundaries at a given character position
@@ -389,7 +517,24 @@ struct TextHelper {
     return count;
   }
 
-  /// @brief Safe UTF-8 substring
+  /// @brief Count number of grapheme clusters in a string
+  static size_t count_graphemes(const std::string &text) {
+    size_t count = 0;
+    size_t pos = 0;
+    while (pos < text.size()) {
+      size_t byte_len = 0;
+      int dw = 0;
+      if (utf8_next_grapheme(text, pos, byte_len, dw)) {
+        count++;
+        pos += byte_len;
+      } else {
+        pos++;
+      }
+    }
+    return count;
+  }
+
+  /// @brief Safe UTF-8 substring by grapheme character index
   static std::string utf8_substr(const std::string &text, size_t start_char_idx,
                                  size_t count = std::string::npos) {
     size_t byte_start = char_to_byte_pos(text, start_char_idx);
@@ -1451,9 +1596,15 @@ inline int render_utf8_text(Buffer &buffer, const std::string &text,
     // Check width limit
     if (max_width > 0 && cell_x >= max_width) break;
 
-    uint32_t codepoint;
-    int byte_len;
-    if (utf8_decode_codepoint(text, pos, codepoint, byte_len)) {
+    size_t byte_len = 0;
+    int dw = 0;
+    if (TextHelper::utf8_next_grapheme(text, pos, byte_len, dw)) {
+      if (dw == 0) {
+        pos += byte_len;
+        continue;
+      }
+      if (max_width > 0 && cell_x + dw > max_width) break;
+
       Cell c;
       c.content = text.substr(pos, byte_len);
       c.fg_color = fg;
@@ -1463,7 +1614,6 @@ inline int render_utf8_text(Buffer &buffer, const std::string &text,
       c.underline = underline;
       buffer.set(start_x + cell_x, start_y, c);
 
-      int dw = char_display_width(codepoint);
       // Handle wide characters (CJK, emoji) by placing empty cell in next
       // position
       if (dw == 2 && (max_width == 0 || cell_x + 1 < max_width)) {
@@ -1472,7 +1622,7 @@ inline int render_utf8_text(Buffer &buffer, const std::string &text,
         skip.bg_color = bg;
         buffer.set(start_x + cell_x + 1, start_y, skip);
       }
-      cell_x += (dw > 0 ? dw : 1);
+      cell_x += dw;
       pos += byte_len;
     } else {
       pos++;  // Skip invalid byte
@@ -3629,13 +3779,41 @@ class StyledText {
   void ensure_cache() const {
     if (!cache_dirty_) return;
 
+    const std::string &full = plain_text();
     cached_offsets_.clear();
-    int current_idx = 0;
+    cached_offsets_.reserve(spans_.size());
+
+    size_t pos = 0;
+    size_t span_byte_start = 0;
+    int cluster_idx = 0;
+
     for (const auto &span : spans_) {
-      cached_offsets_.push_back(current_idx);
-      current_idx += (int)TextHelper::prepare_text_for_render(span.text).size();
+      while (pos < span_byte_start && pos < full.size()) {
+        size_t byte_len = 0;
+        int dw = 0;
+        if (TextHelper::utf8_next_grapheme(full, pos, byte_len, dw)) {
+          pos += byte_len;
+          cluster_idx++;
+        } else {
+          pos++;
+        }
+      }
+      cached_offsets_.push_back(cluster_idx);
+      span_byte_start += span.text.size();
     }
-    total_chars_ = current_idx;
+
+    while (pos < full.size()) {
+      size_t byte_len = 0;
+      int dw = 0;
+      if (TextHelper::utf8_next_grapheme(full, pos, byte_len, dw)) {
+        pos += byte_len;
+        cluster_idx++;
+      } else {
+        pos++;
+      }
+    }
+
+    total_chars_ = cluster_idx;
     cache_dirty_ = false;
   }
 };
@@ -3744,7 +3922,7 @@ class Static : public Widget {
     if (has_focus() && event.is_key_event()) {
       if (event.is_select_all()) {
         selection_state_.start = 0;
-        selection_state_.end = (int)TextHelper::count_codepoints(text_);
+        selection_state_.end = (int)TextHelper::count_graphemes(text_);
         return true;
       }
       if (event.is_copy()) {
@@ -3872,7 +4050,7 @@ class Label : public Widget {
     if (has_focus() && event.is_key_event()) {
       if (event.is_select_all()) {
         selection_state_.start = 0;
-        selection_state_.end = (int)TextHelper::count_codepoints(text_);
+        selection_state_.end = (int)TextHelper::count_graphemes(text_);
         return true;
       }
       if (event.is_copy()) {
@@ -4146,7 +4324,7 @@ class Paragraph : public Widget {
     if (has_focus() && event.is_key_event()) {
       if (event.is_select_all()) {
         selection_state_.start = 0;
-        selection_state_.end = (int)TextHelper::count_codepoints(text);
+        selection_state_.end = (int)TextHelper::count_graphemes(text);
         return true;
       }
       if (event.is_copy()) {
@@ -4625,7 +4803,7 @@ class TextList : public Widget {
       if (event.is_select_all()) {
         selection_state_.start = 0;
         selection_state_.end =
-            (int)TextHelper::count_codepoints(get_full_text());
+            (int)TextHelper::count_graphemes(get_full_text());
         return true;
       }
       if (event.is_copy()) {
@@ -4737,7 +4915,7 @@ class TextList : public Widget {
     int char_offset = 0;
     for (const auto &item : items) {
       int next_offset =
-          char_offset + (int)TextHelper::count_codepoints(item.text);
+          char_offset + (int)TextHelper::count_graphemes(item.text);
       if (pos >= char_offset && pos <= next_offset) {
         selection_state_.start = char_offset;
         selection_state_.end = next_offset;
@@ -5487,12 +5665,16 @@ class Input : public Widget
         if (has_selection()) delete_selection();
 
         size_t byte_pos = char_to_byte_pos(cursor_char_pos_);
+        size_t inserted_bytes = 0;
         if (!event.text.empty()) {
           value_.insert(byte_pos, event.text);
+          inserted_bytes = event.text.size();
         } else {
           value_.insert(byte_pos, 1, (char)event.key);
+          inserted_bytes = 1;
         }
-        cursor_char_pos_++;
+        cursor_char_pos_ =
+            TextHelper::byte_to_char_pos(value_, byte_pos + inserted_bytes);
         clear_selection();
         changed = true;
       }
@@ -5521,20 +5703,9 @@ class Input : public Widget
       size_t byte_pos = char_to_byte_pos(cursor_char_pos_);
       value_.insert(byte_pos, filtered);
 
-      // Advance cursor by number of characters pasted
-      size_t pos = 0;
-      int char_count = 0;
-      while (pos < filtered.size()) {
-        uint32_t cp;
-        int len;
-        if (utf8_decode_codepoint(filtered, pos, cp, len)) {
-          char_count++;
-          pos += len;
-        } else {
-          pos++;
-        }
-      }
-      cursor_char_pos_ += char_count;
+      // Position cursor right after the inserted bytes in grapheme coordinates
+      cursor_char_pos_ =
+          TextHelper::byte_to_char_pos(value_, byte_pos + filtered.size());
       clear_selection();
       update_view_offset();
 
@@ -5554,19 +5725,8 @@ class Input : public Widget
       save_undo_state();
       value_ = v;
       clear_selection();
-      // Count characters and set cursor to end
-      cursor_char_pos_ = 0;
-      size_t pos = 0;
-      while (pos < value_.size()) {
-        uint32_t cp;
-        int len;
-        if (utf8_decode_codepoint(value_, pos, cp, len)) {
-          cursor_char_pos_++;
-          pos += len;
-        } else {
-          pos++;
-        }
-      }
+      // Count grapheme clusters and set cursor to end
+      cursor_char_pos_ = TextHelper::count_graphemes(value_);
       update_view_offset();
       if (on_change) on_change(v);
     }
@@ -5614,11 +5774,11 @@ class Input : public Widget
     size_t pos = 0;
     size_t count = 0;
     while (pos < value_.size() && count < cursor_char_pos_) {
-      uint32_t cp;
-      int len;
-      if (utf8_decode_codepoint(value_, pos, cp, len)) {
-        cursor_visual_x += char_display_width(cp);
-        pos += len;
+      size_t byte_len = 0;
+      int dw = 0;
+      if (TextHelper::utf8_next_grapheme(value_, pos, byte_len, dw)) {
+        cursor_visual_x += dw;
+        pos += byte_len;
         count++;
       } else {
         pos++;
@@ -5634,8 +5794,8 @@ class Input : public Widget
     if (view_offset_ < 0) view_offset_ = 0;
   }
 
-  /// @brief Count UTF-8 characters in value_
-  size_t count_chars() const { return TextHelper::count_codepoints(value_); }
+  /// @brief Count grapheme clusters in value_
+  size_t count_chars() const { return TextHelper::count_graphemes(value_); }
 
  protected:
   SelectionState selection_state_;
@@ -5706,23 +5866,8 @@ class Input : public Widget
     size_t byte_pos = char_to_byte_pos(cursor_char_pos_);
     value_.insert(byte_pos, text);
 
-    // Advance cursor by number of characters in inserted text
-    // TextHelper doesn't have a direct "count chars" but we can use
-    // prepare_text_for_render or a loop. Loop is more efficient than allocating
-    // vector<CharInfo>.
-    size_t pos = 0;
-    int char_count = 0;
-    while (pos < text.size()) {
-      uint32_t cp;
-      int len;
-      if (utf8_decode_codepoint(text, pos, cp, len)) {
-        char_count++;
-        pos += len;
-      } else {
-        pos++;
-      }
-    }
-    cursor_char_pos_ += char_count;
+    cursor_char_pos_ =
+        TextHelper::byte_to_char_pos(value_, byte_pos + text.size());
     update_view_offset();
   }
 
@@ -5730,22 +5875,26 @@ class Input : public Widget
   size_t find_prev_word_boundary() const {
     if (cursor_char_pos_ == 0) return 0;
 
-    // Parse characters
+    // Parse grapheme lead codepoints
     std::vector<uint32_t> codepoints;
     size_t pos = 0;
     while (pos < value_.size()) {
-      uint32_t cp;
-      int len;
-      if (utf8_decode_codepoint(value_, pos, cp, len)) {
+      size_t byte_len = 0;
+      int dw = 0;
+      if (TextHelper::utf8_next_grapheme(value_, pos, byte_len, dw)) {
+        uint32_t cp = 0;
+        int len = 0;
+        utf8_decode_codepoint(value_, pos, cp, len);
         codepoints.push_back(cp);
-        pos += len;
+        pos += byte_len;
       } else {
         pos++;
       }
     }
+    if (codepoints.empty()) return 0;
 
     // Start one position before cursor
-    int idx = (int)cursor_char_pos_ - 1;
+    int idx = std::min((int)cursor_char_pos_, (int)codepoints.size()) - 1;
 
     // Skip any whitespace
     while (idx > 0 && (codepoints[idx] == ' ' || codepoints[idx] == '\t'))
@@ -5760,15 +5909,18 @@ class Input : public Widget
 
   /// @brief Find next word boundary for Ctrl+Right navigation
   size_t find_next_word_boundary() const {
-    // Parse characters
+    // Parse grapheme lead codepoints
     std::vector<uint32_t> codepoints;
     size_t pos = 0;
     while (pos < value_.size()) {
-      uint32_t cp;
-      int len;
-      if (utf8_decode_codepoint(value_, pos, cp, len)) {
+      size_t byte_len = 0;
+      int dw = 0;
+      if (TextHelper::utf8_next_grapheme(value_, pos, byte_len, dw)) {
+        uint32_t cp = 0;
+        int len = 0;
+        utf8_decode_codepoint(value_, pos, cp, len);
         codepoints.push_back(cp);
-        pos += len;
+        pos += byte_len;
       } else {
         pos++;
       }
@@ -6176,7 +6328,7 @@ class TextArea : public Widget {
           } else if (event.click_count == 3) {
             // Triple click - select all
             cursor_y_ = (int)lines_.size() - 1;
-            cursor_x_ = (int)TextHelper::count_codepoints(lines_.back());
+            cursor_x_ = (int)TextHelper::count_graphemes(lines_.back());
             sel_anchor_y_ = 0;
             sel_anchor_x_ = 0;
             is_selecting_ = false;
@@ -6313,120 +6465,69 @@ class TextArea : public Widget {
       }
     }
 
-    // Handle Paste (Ctrl+Shift+V OR Ctrl+V)
-    if (has_focus() && event.is_paste()) {
-      std::string text = paste_from_clipboard();
+    // Handle Paste (Ctrl+Shift+V / Ctrl+V) and bracketed Paste event
+    if (has_focus() && (event.is_paste() || event.type == EventType::Paste)) {
+      const std::string text = event.type == EventType::Paste
+                                   ? event.paste_text
+                                   : paste_from_clipboard();
       if (!text.empty()) {
         save_undo_state();
         if (has_selection()) delete_selection();
 
-        size_t i = 0;
-        while (i < text.size()) {
-          uint32_t cp;
-          int len;
-          if (utf8_decode_codepoint(text, i, cp, len)) {
-            std::string char_str = text.substr(i, len);
-            if (cp == '\r') {
-              // Skip
-            } else if (cp == '\n') {
-              std::string &line = lines_[cursor_y_];
-              size_t byte_pos = char_to_byte_pos(cursor_y_, cursor_x_);
-              std::string suffix = line.substr(byte_pos);
-              line = line.substr(0, byte_pos);
-              lines_.insert(lines_.begin() + cursor_y_ + 1, suffix);
-              cursor_y_++;
-              cursor_x_ = 0;
-            } else {
-              std::string &l = lines_[cursor_y_];
-              size_t byte_idx = char_to_byte_pos(cursor_y_, cursor_x_);
-              l.insert(byte_idx, char_str);
-              cursor_x_++;
+        // Split pasted text by lines (\r\n, \n, or \r)
+        std::vector<std::string> paste_lines;
+        std::string current_line;
+        for (size_t i = 0; i < text.size(); ++i) {
+          char c = text[i];
+          if (c == '\n') {
+            paste_lines.push_back(current_line);
+            current_line.clear();
+          } else if (c == '\r') {
+            paste_lines.push_back(current_line);
+            current_line.clear();
+            if (i + 1 < text.size() && text[i + 1] == '\n') {
+              i++;
             }
-            i += len;
           } else {
-            i++;
+            current_line += c;
           }
         }
+        paste_lines.push_back(current_line);
 
+        if (paste_lines.size() == 1) {
+          size_t byte_pos = char_to_byte_pos(cursor_y_, cursor_x_);
+          lines_[cursor_y_].insert(byte_pos, paste_lines[0]);
+          cursor_x_ = (int)TextHelper::byte_to_char_pos(
+              lines_[cursor_y_], byte_pos + paste_lines[0].size());
+        } else {
+          std::string &line = lines_[cursor_y_];
+          size_t byte_pos = char_to_byte_pos(cursor_y_, cursor_x_);
+          std::string before = line.substr(0, byte_pos);
+          std::string after = line.substr(byte_pos);
+
+          lines_[cursor_y_] = before + paste_lines[0];
+
+          for (size_t i = 1; i < paste_lines.size() - 1; ++i) {
+            lines_.insert(lines_.begin() + cursor_y_ + 1, paste_lines[i]);
+            cursor_y_++;
+          }
+
+          std::string last_line = paste_lines.back() + after;
+          lines_.insert(lines_.begin() + cursor_y_ + 1, last_line);
+          cursor_y_++;
+
+          cursor_x_ = (int)TextHelper::byte_to_char_pos(
+              lines_[cursor_y_], paste_lines.back().size());
+        }
+
+        clear_selection();
         needs_recalc_max_width_ = true;
         recalculate_virtual_lines();
         ensure_cursor_visible();
         if (on_change) on_change(get_text());
+        return true;
       }
-      return true;
-    }
-
-    // Handle Paste event (bracketed paste)
-    if (has_focus() && event.type == EventType::Paste &&
-        !event.paste_text.empty()) {
-      save_undo_state();
-      if (has_selection()) delete_selection();
-
-      // Split pasted text by lines
-      std::vector<std::string> paste_lines;
-      std::string current_line;
-      for (size_t i = 0; i < event.paste_text.size(); ++i) {
-        char c = event.paste_text[i];
-        if (c == '\n') {
-          paste_lines.push_back(current_line);
-          current_line.clear();
-        } else if (c == '\r') {
-          // Handle \r as newline
-          paste_lines.push_back(current_line);
-          current_line.clear();
-
-          // Check if followed by \n and skip it if so (handle \r\n)
-          if (i + 1 < event.paste_text.size() &&
-              event.paste_text[i + 1] == '\n') {
-            i++;
-          }
-        } else {
-          current_line += c;
-        }
-      }
-      paste_lines.push_back(current_line);
-
-      if (paste_lines.size() == 1) {
-        // Single line paste - insert at cursor
-        size_t byte_pos = char_to_byte_pos(cursor_y_, cursor_x_);
-        lines_[cursor_y_].insert(byte_pos, paste_lines[0]);
-
-        // Advance cursor
-        auto chars = prepare_text_for_render(paste_lines[0]);
-        cursor_x_ += (int)chars.size();
-      } else {
-        // Multi-line paste
-        std::string &line = lines_[cursor_y_];
-        size_t byte_pos = char_to_byte_pos(cursor_y_, cursor_x_);
-        std::string before = line.substr(0, byte_pos);
-        std::string after = line.substr(byte_pos);
-
-        // First pasted line appends to current line
-        lines_[cursor_y_] = before + paste_lines[0];
-
-        // Insert middle lines
-        for (size_t i = 1; i < paste_lines.size() - 1; ++i) {
-          lines_.insert(lines_.begin() + cursor_y_ + 1, paste_lines[i]);
-          cursor_y_++;
-        }
-
-        // Last pasted line gets the remaining content
-        std::string last_line = paste_lines.back() + after;
-        lines_.insert(lines_.begin() + cursor_y_ + 1, last_line);
-        cursor_y_++;
-
-        // Position cursor at end of pasted content
-        auto chars = prepare_text_for_render(paste_lines.back());
-        cursor_x_ = (int)chars.size();
-      }
-
-      clear_selection();
-      needs_recalc_max_width_ = true;
-      recalculate_virtual_lines();
-      ensure_cursor_visible();
-
-      if (on_change) on_change(get_text());
-      return true;
+      if (event.is_paste()) return true;
     }
 
     // Handle Key Events
@@ -6629,11 +6730,12 @@ class TextArea : public Widget {
             cursor_x_--;
             changed = true;
           } else if (cursor_y_ > 0) {
-            cursor_x_ =
-                (int)prepare_text_for_render(lines_[cursor_y_ - 1]).size();
+            size_t prev_bytes = lines_[cursor_y_ - 1].size();
             lines_[cursor_y_ - 1] += lines_[cursor_y_];
             lines_.erase(lines_.begin() + cursor_y_);
             cursor_y_--;
+            cursor_x_ = (int)TextHelper::byte_to_char_pos(lines_[cursor_y_],
+                                                          prev_bytes);
             changed = true;
           }
         }
@@ -6664,12 +6766,16 @@ class TextArea : public Widget {
         }
         std::string &l = lines_[cursor_y_];
         size_t byte_idx = char_to_byte_pos(cursor_y_, cursor_x_);
+        size_t inserted_bytes = 0;
         if (!event.text.empty()) {
           l.insert(byte_idx, event.text);
+          inserted_bytes = event.text.size();
         } else {
           l.insert(byte_idx, 1, (char)event.key);
+          inserted_bytes = 1;
         }
-        cursor_x_++;
+        cursor_x_ =
+            (int)TextHelper::byte_to_char_pos(l, byte_idx + inserted_bytes);
         clear_selection();  // Prevent stale anchor from forming a selection
         changed = true;
       }
@@ -6755,19 +6861,7 @@ class TextArea : public Widget {
   }
 
   int calculate_line_width_fast(const std::string &text) const {
-    int width = 0;
-    size_t pos = 0;
-    while (pos < text.size()) {
-      uint32_t cp;
-      int len;
-      if (utf8_decode_codepoint(text, pos, cp, len)) {
-        width += char_display_width(cp);
-        pos += len;
-      } else {
-        pos++;
-      }
-    }
-    return width;
+    return TextHelper::utf8_display_width(text);
   }
 
   std::vector<std::string> lines_;
@@ -7071,19 +7165,24 @@ class TextArea : public Widget {
 
     x--;  // Move back one
 
-    // Get codepoints for current line
+    // Get grapheme lead codepoints for current line
     std::vector<uint32_t> codepoints;
     size_t pos = 0;
     while (pos < lines_[y].size()) {
-      uint32_t cp;
-      int len;
-      if (utf8_decode_codepoint(lines_[y], pos, cp, len)) {
+      size_t byte_len = 0;
+      int dw = 0;
+      if (TextHelper::utf8_next_grapheme(lines_[y], pos, byte_len, dw)) {
+        uint32_t cp = 0;
+        int len = 0;
+        utf8_decode_codepoint(lines_[y], pos, cp, len);
         codepoints.push_back(cp);
-        pos += len;
+        pos += byte_len;
       } else {
         pos++;
       }
     }
+    if (codepoints.empty()) return {y, 0};
+    if (x >= (int)codepoints.size()) x = (int)codepoints.size() - 1;
 
     // Skip whitespace
     while (x > 0 && x < (int)codepoints.size() &&
@@ -7102,15 +7201,18 @@ class TextArea : public Widget {
     int y = cursor_y_;
     int x = cursor_x_;
 
-    // Get codepoints for current line
+    // Get grapheme lead codepoints for current line
     std::vector<uint32_t> codepoints;
     size_t pos = 0;
     while (pos < lines_[y].size()) {
-      uint32_t cp;
-      int len;
-      if (utf8_decode_codepoint(lines_[y], pos, cp, len)) {
+      size_t byte_len = 0;
+      int dw = 0;
+      if (TextHelper::utf8_next_grapheme(lines_[y], pos, byte_len, dw)) {
+        uint32_t cp = 0;
+        int len = 0;
+        utf8_decode_codepoint(lines_[y], pos, cp, len);
         codepoints.push_back(cp);
-        pos += len;
+        pos += byte_len;
       } else {
         pos++;
       }
@@ -8349,27 +8451,8 @@ class ToggleSwitch : public Widget {
     // Get display width of state_str for color boundary
     int state_display_width = utf8_display_width(state_str);
 
-    // Pre-compute UTF-8 characters
-    struct CharInfo {
-      std::string content;
-      int display_width;
-    };
-    std::vector<CharInfo> chars;
-    size_t pos = 0;
-    while (pos < full_text.size()) {
-      uint32_t codepoint;
-      int byte_len;
-      if (utf8_decode_codepoint(full_text, pos, codepoint, byte_len)) {
-        CharInfo ci;
-        ci.content = full_text.substr(pos, byte_len);
-        ci.display_width = char_display_width(codepoint);
-        if (ci.display_width < 0) ci.display_width = 0;
-        chars.push_back(ci);
-        pos += byte_len;
-      } else {
-        pos++;
-      }
-    }
+    // Pre-compute UTF-8 grapheme clusters
+    auto chars = TextHelper::prepare_text_for_render(full_text);
 
     int state_chars =
         (int)TextHelper::prepare_text_for_render(state_str + " ").size();
@@ -11033,45 +11116,37 @@ class Tooltip : public Widget {
       }
     }
 
-    // Draw text - UTF-8 safe
-    size_t pos = 0;
+    // Draw text - UTF-8 safe (grapheme clusters match selection & span indices)
+    auto chars = TextHelper::prepare_text_for_render(text);
     int cell_x = 0;
-    int char_idx = 0;
-    while (pos < text.size() && cell_x < (int)text.size()) {
-      uint32_t codepoint;
-      int byte_len;
-      if (utf8_decode_codepoint(text, pos, codepoint, byte_len)) {
-        bool selected = selection_state_.is_selected(char_idx);
+    for (size_t i = 0; i < chars.size(); ++i) {
+      const auto &ci = chars[i];
+      if (ci.display_width <= 0) continue;
+      bool selected = selection_state_.is_selected((int)i);
 
-        Cell c;
-        c.content = text.substr(pos, byte_len);
-        c.fg_color = selected ? sel_fg : fg;
-        c.bg_color = selected ? sel_bg : bg;
+      Cell c;
+      c.content = ci.content;
+      c.fg_color = selected ? sel_fg : fg;
+      c.bg_color = selected ? sel_bg : bg;
 
-        // Apply styling from styled_text
-        if (!selected && !styled_text.empty()) {
-          if (const TextSpan *span = styled_text.get_span_at_char(char_idx)) {
-            if (!span->color.is_default) c.fg_color = span->color;
-            c.bold = span->bold;
-            c.italic = span->italic;
-            c.underline = span->underline;
-          }
+      // Apply styling from styled_text
+      if (!selected && !styled_text.empty()) {
+        if (const TextSpan *span = styled_text.get_span_at_char((int)i)) {
+          if (!span->color.is_default) c.fg_color = span->color;
+          c.bold = span->bold;
+          c.italic = span->italic;
+          c.underline = span->underline;
         }
-
-        buffer.set(tip_x + 2 + cell_x, tip_y + 1, c);
-        int dw = char_display_width(codepoint);
-        if (dw == 2) {
-          Cell skip;
-          skip.content = "";
-          skip.bg_color = c.bg_color;
-          buffer.set(tip_x + 2 + cell_x + 1, tip_y + 1, skip);
-        }
-        cell_x += (dw > 0 ? dw : 1);
-        pos += byte_len;
-        char_idx++;
-      } else {
-        pos++;
       }
+
+      buffer.set(tip_x + 2 + cell_x, tip_y + 1, c);
+      if (ci.display_width == 2) {
+        Cell skip;
+        skip.content = "";
+        skip.bg_color = c.bg_color;
+        buffer.set(tip_x + 2 + cell_x + 1, tip_y + 1, skip);
+      }
+      cell_x += ci.display_width;
     }
 
     // Restore clipping context
@@ -13297,22 +13372,24 @@ class ShortcutBar : public Widget {
       // Draw key (inverted) - UTF-8 safe
       size_t pos = 0;
       while (pos < item.key.size() && cx < x + width) {
-        uint32_t codepoint;
-        int byte_len;
-        if (utf8_decode_codepoint(item.key, pos, codepoint, byte_len)) {
-          Cell c;
-          c.content = item.key.substr(pos, byte_len);
-          c.fg_color = k_fg;
-          c.bg_color = k_bg;
-          buffer.set(cx, y, c);
-          int dw = char_display_width(codepoint);
-          if (dw == 2 && cx + 1 < x + width) {
-            Cell skip;
-            skip.content = "";
-            skip.bg_color = k_bg;
-            buffer.set(cx + 1, y, skip);
+        size_t byte_len = 0;
+        int dw = 0;
+        if (TextHelper::utf8_next_grapheme(item.key, pos, byte_len, dw)) {
+          if (dw > 0) {
+            if (cx + dw > x + width) break;
+            Cell c;
+            c.content = item.key.substr(pos, byte_len);
+            c.fg_color = k_fg;
+            c.bg_color = k_bg;
+            buffer.set(cx, y, c);
+            if (dw == 2 && cx + 1 < x + width) {
+              Cell skip;
+              skip.content = "";
+              skip.bg_color = k_bg;
+              buffer.set(cx + 1, y, skip);
+            }
+            cx += dw;
           }
-          cx += (dw > 0 ? dw : 1);
           pos += byte_len;
         } else {
           pos++;
@@ -13329,34 +13406,37 @@ class ShortcutBar : public Widget {
       pos = 0;
       int char_idx = 0;
       while (pos < item.description.size() && cx < x + width) {
-        uint32_t codepoint;
-        int byte_len;
-        if (utf8_decode_codepoint(item.description, pos, codepoint, byte_len)) {
-          Cell c;
-          c.content = item.description.substr(pos, byte_len);
-          c.fg_color = d_fg;
-          c.bg_color = bg;
+        size_t byte_len = 0;
+        int dw = 0;
+        if (TextHelper::utf8_next_grapheme(item.description, pos, byte_len,
+                                           dw)) {
+          if (dw > 0) {
+            if (cx + dw > x + width) break;
+            Cell c;
+            c.content = item.description.substr(pos, byte_len);
+            c.fg_color = d_fg;
+            c.bg_color = bg;
 
-          // Apply styling
-          if (!item.styled_description.empty()) {
-            if (const TextSpan *span =
-                    item.styled_description.get_span_at_char(char_idx)) {
-              if (!span->color.is_default) c.fg_color = span->color;
-              c.bold = span->bold;
-              c.italic = span->italic;
-              c.underline = span->underline;
+            // Apply styling
+            if (!item.styled_description.empty()) {
+              if (const TextSpan *span =
+                      item.styled_description.get_span_at_char(char_idx)) {
+                if (!span->color.is_default) c.fg_color = span->color;
+                c.bold = span->bold;
+                c.italic = span->italic;
+                c.underline = span->underline;
+              }
             }
-          }
 
-          buffer.set(cx, y, c);
-          int dw = char_display_width(codepoint);
-          if (dw == 2 && cx + 1 < x + width) {
-            Cell skip;
-            skip.content = "";
-            skip.bg_color = bg;
-            buffer.set(cx + 1, y, skip);
+            buffer.set(cx, y, c);
+            if (dw == 2 && cx + 1 < x + width) {
+              Cell skip;
+              skip.content = "";
+              skip.bg_color = bg;
+              buffer.set(cx + 1, y, skip);
+            }
+            cx += dw;
           }
-          cx += (dw > 0 ? dw : 1);
           pos += byte_len;
           char_idx++;
         } else {
@@ -13652,22 +13732,24 @@ class ProportionalBar : public Widget {
         size_t pos = 0;
         int cell_x = 0;
         while (pos < lbl.size() && legend_x + 1 + cell_x < x + width) {
-          uint32_t codepoint;
-          int byte_len;
-          if (utf8_decode_codepoint(lbl, pos, codepoint, byte_len)) {
-            Cell c;
-            c.content = lbl.substr(pos, byte_len);
-            c.fg_color = Theme::current().foreground;
-            c.bg_color = bg;
-            buffer.set(legend_x + 1 + cell_x, legend_y, c);
-            int dw = char_display_width(codepoint);
-            if (dw == 2 && legend_x + 1 + cell_x + 1 < x + width) {
-              Cell skip;
-              skip.content = "";
-              skip.bg_color = bg;
-              buffer.set(legend_x + 1 + cell_x + 1, legend_y, skip);
+          size_t byte_len = 0;
+          int dw = 0;
+          if (TextHelper::utf8_next_grapheme(lbl, pos, byte_len, dw)) {
+            if (dw > 0) {
+              if (legend_x + 1 + cell_x + dw > x + width) break;
+              Cell c;
+              c.content = lbl.substr(pos, byte_len);
+              c.fg_color = Theme::current().foreground;
+              c.bg_color = bg;
+              buffer.set(legend_x + 1 + cell_x, legend_y, c);
+              if (dw == 2 && legend_x + 1 + cell_x + 1 < x + width) {
+                Cell skip;
+                skip.content = "";
+                skip.bg_color = bg;
+                buffer.set(legend_x + 1 + cell_x + 1, legend_y, skip);
+              }
+              cell_x += dw;
             }
-            cell_x += (dw > 0 ? dw : 1);
             pos += byte_len;
           } else {
             pos++;
@@ -13877,16 +13959,24 @@ class PieChart : public Widget {
         int cell_x = 0;
         size_t pos = 0;
         while (pos < lbl.size() && legend_x + 1 + cell_x < x + width) {
-          uint32_t codepoint;
-          int byte_len;
-          if (utf8_decode_codepoint(lbl, pos, codepoint, byte_len)) {
-            Cell c;
-            c.content = lbl.substr(pos, byte_len);
-            c.fg_color = Theme::current().foreground;
-            c.bg_color = bg;
-            buffer.set(legend_x + 1 + cell_x, legend_y, c);
-            int dw = char_display_width(codepoint);
-            cell_x += (dw > 0 ? dw : 1);
+          size_t byte_len = 0;
+          int dw = 0;
+          if (TextHelper::utf8_next_grapheme(lbl, pos, byte_len, dw)) {
+            if (dw > 0) {
+              if (legend_x + 1 + cell_x + dw > x + width) break;
+              Cell c;
+              c.content = lbl.substr(pos, byte_len);
+              c.fg_color = Theme::current().foreground;
+              c.bg_color = bg;
+              buffer.set(legend_x + 1 + cell_x, legend_y, c);
+              if (dw == 2 && legend_x + 1 + cell_x + 1 < x + width) {
+                Cell skip;
+                skip.content = "";
+                skip.bg_color = bg;
+                buffer.set(legend_x + 1 + cell_x + 1, legend_y, skip);
+              }
+              cell_x += dw;
+            }
             pos += byte_len;
           } else {
             pos++;
@@ -14286,24 +14376,26 @@ class Breadcrumb : public Widget {
       // UTF-8 safe separator rendering
       if (!is_last && cx + utf8_display_width(separator) <= x + width) {
         size_t sep_pos = 0;
-        while (sep_pos < separator.size()) {
-          uint32_t codepoint;
-          int byte_len;
-          if (utf8_decode_codepoint(separator, sep_pos, codepoint, byte_len)) {
-            Cell c;
-            c.content = separator.substr(sep_pos, byte_len);
-            c.fg_color = sep;
-            c.bg_color = bg;
-            buffer.set(cx, y, c);
+        while (sep_pos < separator.size() && cx < x + width) {
+          size_t byte_len = 0;
+          int dw = 0;
+          if (TextHelper::utf8_next_grapheme(separator, sep_pos, byte_len, dw)) {
+            if (dw > 0) {
+              if (cx + dw > x + width) break;
+              Cell c;
+              c.content = separator.substr(sep_pos, byte_len);
+              c.fg_color = sep;
+              c.bg_color = bg;
+              buffer.set(cx, y, c);
 
-            int dw = char_display_width(codepoint);
-            if (dw == 2 && cx + 1 < x + width) {
-              Cell skip;
-              skip.content = "";
-              skip.bg_color = bg;
-              buffer.set(cx + 1, y, skip);
+              if (dw == 2 && cx + 1 < x + width) {
+                Cell skip;
+                skip.content = "";
+                skip.bg_color = bg;
+                buffer.set(cx + 1, y, skip);
+              }
+              cx += dw;
             }
-            cx += (dw > 0 ? dw : 1);
             sep_pos += byte_len;
           } else {
             sep_pos++;

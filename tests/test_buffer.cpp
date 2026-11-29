@@ -108,6 +108,19 @@ TEST_SUITE("Buffer") {
                                  Color::Black(), false, false, false);
     CHECK(trunc == 3);
     CHECK(buffer_row_text(buf, 1).substr(0, 4) == "abc ");
+
+    // ZWJ family emoji occupies 1 cell + 1 skip cell, combining accent stays in 1 cell
+    Buffer gbuf(10, 1);
+    const std::string family =
+        "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7";
+    int gw = render_utf8_text(gbuf, family + "e\xCC\x81" "!", 0, 0, 10,
+                              Color::White(), Color::Black(), false, false,
+                              false);
+    CHECK(gw == 4);
+    CHECK(gbuf.get(0, 0).content == family);
+    CHECK(gbuf.get(1, 0).content == "");
+    CHECK(gbuf.get(2, 0).content == "e\xCC\x81");
+    CHECK(gbuf.get(3, 0).content == "!");
   }
 
   TEST_CASE("Terminal::getSize is safe without a TTY and honors COLUMNS/LINES") {
