@@ -46,6 +46,7 @@ if(CPPTUI_BUILD_TESTS)
         tests/test_render_diff.cpp
         tests/test_layout.cpp
         tests/test_snapshots.cpp
+        tests/test_widgets.cpp
     )
     add_executable(cpptui_tests ${CPPTUI_TEST_SOURCES})
     target_link_libraries(cpptui_tests PRIVATE cpptui::cpptui)

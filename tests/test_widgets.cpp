@@ -1,0 +1,346 @@
+#include "doctest.h"
+#include "test_helpers.hpp"
+
+using namespace cpptui;
+using namespace cpptui_test;
+
+TEST_SUITE("Widgets") {
+  TEST_CASE("Input typing, UTF-8, cursor editing, clipboard hooks, undo/redo, validation") {
+    GlobalReset guard;
+    auto input = std::make_shared<Input>();
+    input->width = 20;
+    input->height = 1;
+    input->set_focus(true);
+
+    std::string last_change;
+    input->on_change = [&](const std::string &v) { last_change = v; };
+
+    // Type "Hi" + UTF-8 "é" + "!"
+    input->on_event(make_key('H'));
+    input->on_event(make_key('i'));
+    input->on_event(make_text_key("\xC3\xA9"));
+    input->on_event(make_key('!'));
+    CHECK(input->get_value() == "Hi\xC3\xA9!");
+    CHECK(last_change == "Hi\xC3\xA9!");
+
+    // Left arrow then Backspace deletes "é" cleanly as a single UTF-8 codepoint
+    input->on_event(make_key(1068));  // Left
+    input->on_event(make_key(127));   // Backspace
+    CHECK(input->get_value() == "Hi!");
+
+    // Home + Delete removes 'H'
+    input->on_event(make_key(1003));  // Home
+    input->on_event(make_key(1005));  // Delete
+    CHECK(input->get_value() == "i!");
+
+    // Undo restores previous edit
+    input->on_event(make_key('z', true));
+    CHECK(input->get_value() == "Hi!");
+
+    // Redo reapplies Delete
+    input->on_event(make_key('y', true));
+    CHECK(input->get_value() == "i!");
+
+    // Select All + Copy + Cut + Paste via test clipboard hooks
+    std::string copied;
+    g_clipboard_copy_hook = [&](const std::string &s) { copied = s; };
+    g_clipboard_paste_hook = [&]() { return std::string("pasted"); };
+
+    input->on_event(make_key('a', true));  // Ctrl+A
+    input->on_event(make_key('c', true));  // Ctrl+C
+    CHECK(copied == "i!");
+
+    input->on_event(make_key('x', true));  // Ctrl+X
+    CHECK(input->get_value().empty());
+
+    input->on_event(make_key('v', true));  // Ctrl+V
+    CHECK(input->get_value() == "pasted");
+
+    // Bracketed paste event
+    input->on_event(make_paste("_ok"));
+    CHECK(input->get_value() == "pasted_ok");
+
+    // Regex validation
+    input->regex_pattern = "^[a-z_]+$";
+    CHECK(input->is_valid());
+    input->set_value("123");
+    CHECK_FALSE(input->is_valid());
+
+    // Password masking in render output
+    input->is_password = true;
+    input->password_char = "*";
+    Buffer buf = render_widget(input, 10, 1);
+    std::string row = buffer_row_text(buf, 0);
+    CHECK(row.find("***") != std::string::npos);
+    CHECK(row.find("123") == std::string::npos);
+  }
+
+  TEST_CASE("TextArea multi-line editing, selection, clipboard hooks, undo/redo, paste") {
+    GlobalReset guard;
+    auto ta = std::make_shared<TextArea>();
+    ta->width = 30;
+    ta->height = 6;
+    ta->set_focus(true);
+
+    ta->set_text("hello world");
+    CHECK(ta->get_text() == "hello world");
+
+    // Move right 5 chars and hit Enter to split line
+    for (int i = 0; i < 5; ++i) ta->on_event(make_key(1067));  // Right
+    ta->on_event(make_key(13));  // Enter
+    CHECK(ta->get_text() == "hello\n world");
+
+    // Backspace at start of line 2 joins lines back together
+    ta->on_event(make_key(127));
+    CHECK(ta->get_text() == "hello world");
+
+    // Select All + Copy + Paste via hook
+    std::string copied;
+    g_clipboard_copy_hook = [&](const std::string &s) { copied = s; };
+    g_clipboard_paste_hook = [&]() { return std::string("line1\nline2"); };
+
+    ta->on_event(make_key('a', true));
+    CHECK(ta->has_selection());
+    ta->on_event(make_key('c', true));
+    CHECK(copied == "hello world");
+
+    ta->on_event(make_key('v', true));
+    CHECK(ta->get_text() == "line1\nline2");
+
+    // Undo restores pre-paste text
+    ta->on_event(make_key('z', true));
+    CHECK(ta->get_text() == "hello world");
+
+    // Bracketed paste appends at cursor
+    ta->on_event(make_key(1004));  // End
+    ta->on_event(make_paste("\nsecond"));
+    CHECK(ta->get_text().find("second") != std::string::npos);
+
+    // Render with line numbers
+    Buffer buf = render_widget(ta, 30, 6);
+    CHECK(buffer_row_text(buf, 0).find("1") != std::string::npos);
+  }
+
+  TEST_CASE("TextList bullet, numbered, and nested rendering") {
+    GlobalReset guard;
+    auto list = std::make_shared<TextList>();
+    list->style = ListStyle::Numbered;
+    list->add_item("First", 0);
+    list->add_item("Sub", 1);
+    list->add_item("Second", 0);
+
+    Buffer buf = render_widget(list, 20, 4);
+    CHECK(buffer_row_text(buf, 0).find("1. First") != std::string::npos);
+    CHECK(buffer_row_text(buf, 1).find("  1. Sub") != std::string::npos);
+    CHECK(buffer_row_text(buf, 2).find("2. Second") != std::string::npos);
+  }
+
+  TEST_CASE("Button, Checkbox, ToggleSwitch, RadioSet, and Slider interactions") {
+    GlobalReset guard;
+
+    SUBCASE("Button click and keyboard activate") {
+      int clicks = 0;
+      auto btn = std::make_shared<Button>("Go", [&]() { clicks++; });
+      btn->x = 0;
+      btn->y = 0;
+      btn->width = 8;
+      btn->height = 1;
+      btn->set_focus(true);
+
+      CHECK(btn->on_event(make_key(13)));  // Enter
+      CHECK(clicks == 1);
+
+      btn->on_event(make_mouse_move(2, 0));
+      btn->on_event(make_mouse_click(2, 0));
+      btn->on_event(make_mouse_release(2, 0));
+      CHECK(clicks == 2);
+    }
+
+    SUBCASE("Checkbox toggles on Space and mouse click") {
+      bool changed_to = false;
+      auto cb = std::make_shared<Checkbox>("Agree", false);
+      cb->on_change = [&](bool v) { changed_to = v; };
+      cb->x = 0;
+      cb->y = 0;
+      cb->width = 12;
+      cb->height = 1;
+      cb->set_focus(true);
+
+      CHECK_FALSE(cb->is_checked());
+      cb->on_event(make_key(' '));
+      CHECK(cb->is_checked());
+      CHECK(changed_to);
+
+      // Hover then click unchecks
+      cb->on_event(make_mouse_move(1, 0));
+      cb->on_event(make_mouse_click(1, 0));
+      CHECK_FALSE(cb->is_checked());
+    }
+
+    SUBCASE("ToggleSwitch toggles state and fires callback") {
+      bool state = false;
+      auto sw = std::make_shared<ToggleSwitch>("Power", false);
+      sw->on_change = [&](bool v) { state = v; };
+      sw->set_focus(true);
+      sw->on_event(make_key(' '));
+      CHECK(sw->is_on);
+      CHECK(state);
+    }
+
+    SUBCASE("RadioSet keyboard navigation and selection") {
+      int chosen = -1;
+      auto rs = std::make_shared<RadioSet>();
+      rs->set_options({"One", "Two", "Three"});
+      rs->on_change = [&](int idx) { chosen = idx; };
+      rs->set_focus(true);
+
+      CHECK(rs->selected_index == 0);
+      rs->on_event(make_key(1066));  // Down
+      CHECK(rs->selected_index == 1);
+      CHECK(chosen == 1);
+      rs->on_event(make_key(1066));  // Down
+      CHECK(rs->selected_index == 2);
+      rs->on_event(make_key(1065));  // Up
+      CHECK(rs->selected_index == 1);
+    }
+
+    SUBCASE("Slider steps within min/max bounds") {
+      double last = -1;
+      auto sl = std::make_shared<Slider>(50.0, 0.0, 100.0);
+      sl->step = 10.0;
+      sl->on_change = [&](double v) { last = v; };
+      sl->width = 20;
+      sl->height = 1;
+      sl->set_focus(true);
+
+      sl->on_event(make_key(1067));  // Right
+      CHECK(sl->value == doctest::Approx(60.0));
+      CHECK(last == doctest::Approx(60.0));
+
+      sl->value = 100.0;
+      sl->on_event(make_key(1067));  // Clamped at max
+      CHECK(sl->value == doctest::Approx(100.0));
+    }
+  }
+
+  TEST_CASE("TableScrollable keyboard navigation, scrolling, and submit") {
+    GlobalReset guard;
+    auto table = std::make_shared<TableScrollable>();
+    table->columns = {"ID", "Name"};
+    for (int i = 0; i < 10; ++i) {
+      table->add_row({std::to_string(i), "Row" + std::to_string(i)});
+    }
+    table->width = 24;
+    table->height = 5;  // 1 header + 4 visible rows
+    table->set_focus(true);
+
+    int last_changed = -1;
+    int submitted = -1;
+    table->on_change = [&](int idx) { last_changed = idx; };
+    table->on_submit = [&](int idx) { submitted = idx; };
+
+    for (int i = 0; i < 6; ++i) {
+      table->on_event(make_key(1066));  // Down
+    }
+    CHECK(table->selected_index == 6);
+    CHECK(last_changed == 6);
+    CHECK(table->scroll_offset >= 3);
+
+    table->on_event(make_key(13));  // Enter
+    CHECK(submitted == 6);
+
+    Buffer buf = render_widget(table, 24, 5);
+    CHECK(buffer_row_text(buf, 0).find("Name") != std::string::npos);
+  }
+
+  TEST_CASE("TablePaginated page navigation controls") {
+    GlobalReset guard;
+    auto table = std::make_shared<TablePaginated>();
+    table->columns = {"ID"};
+    table->page_size = 2;
+    for (int i = 1; i <= 5; ++i) table->add_row({std::to_string(i)});
+    render_widget(table, 30, 8);
+
+    CHECK(table->current_page == 0);
+    table->btn_next->set_focus(true);
+    table->btn_next->on_event(make_key(13));
+    CHECK(table->current_page == 1);
+
+    table->btn_last->set_focus(true);
+    table->btn_last->on_event(make_key(13));
+    CHECK(table->current_page == 2);
+
+    table->btn_first->set_focus(true);
+    table->btn_first->on_event(make_key(13));
+    CHECK(table->current_page == 0);
+  }
+
+  TEST_CASE("TreeView expand, collapse, and rendering") {
+    GlobalReset guard;
+    auto tree = std::make_shared<TreeView>();
+    TreeNode root;
+    root.label = "src";
+    root.expanded = false;
+    root.add("main.cpp");
+    root.add("util.hpp");
+    tree->root_nodes.push_back(root);
+    tree->refresh();
+
+    Buffer collapsed = render_widget(tree, 24, 5);
+    CHECK(buffer_to_text(collapsed).find("src") != std::string::npos);
+    CHECK(buffer_to_text(collapsed).find("main.cpp") == std::string::npos);
+
+    tree->root_nodes[0].expanded = true;
+    tree->refresh();
+    Buffer expanded = render_widget(tree, 24, 5);
+    CHECK(buffer_to_text(expanded).find("main.cpp") != std::string::npos);
+    CHECK(buffer_to_text(expanded).find("util.hpp") != std::string::npos);
+  }
+
+  TEST_CASE("Tabs switching updates active tab and rendered content") {
+    GlobalReset guard;
+    auto tabs = std::make_shared<Tabs>();
+    int active = -1;
+    tabs->on_change = [&](int idx) { active = idx; };
+
+    tabs->add_tab("General", std::make_shared<Label>("GeneralBody"));
+    tabs->add_tab("Advanced", std::make_shared<Label>("AdvancedBody"));
+
+    Buffer b0 = render_widget(tabs, 30, 5);
+    CHECK(buffer_to_text(b0).find("GeneralBody") != std::string::npos);
+    CHECK(buffer_to_text(b0).find("AdvancedBody") == std::string::npos);
+
+    tabs->select_tab(1);
+    CHECK(tabs->current_tab == 1);
+    CHECK(active == 1);
+
+    Buffer b1 = render_widget(tabs, 30, 5);
+    CHECK(buffer_to_text(b1).find("AdvancedBody") != std::string::npos);
+    CHECK(buffer_to_text(b1).find("GeneralBody") == std::string::npos);
+  }
+
+  TEST_CASE("Dropdown selection, callback, and placeholder rendering") {
+    GlobalReset guard;
+    auto dd = std::make_shared<Dropdown>();
+    dd->placeholder = "Pick one";
+    dd->set_options({"Alpha", "Beta", "Gamma"});
+
+    int chosen_idx = -1;
+    std::string chosen_val;
+    dd->on_change = [&](int idx, std::string val) {
+      chosen_idx = idx;
+      chosen_val = val;
+    };
+
+    Buffer b0 = render_widget(dd, 16, 1);
+    CHECK(buffer_row_text(b0, 0).find("Pick one") != std::string::npos);
+
+    dd->make_selection(1);
+    CHECK(dd->selected_index == 1);
+    CHECK(chosen_idx == 1);
+    CHECK(chosen_val == "Beta");
+
+    Buffer b1 = render_widget(dd, 16, 1);
+    CHECK(buffer_row_text(b1, 0).find("Beta") != std::string::npos);
+  }
+}
