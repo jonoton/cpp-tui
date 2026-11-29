@@ -1712,10 +1712,14 @@ class VTParser {
           utf8_expected_ = 4;
         }
         return event;
+      } else if (uc >= 0x80) {
+        // Invalid standalone UTF-8 byte (stray continuation 0x80-0xBF,
+        // overlong lead 0xC0-0xC1, or out-of-range lead 0xF5-0xFF)
+        return event;
       } else {
         // Regular key
         event.type = EventType::Key;
-        event.key = c;
+        event.key = uc;
         if (c >= 32 && c < 127) {
           event.text = std::string(1, c);
         }
@@ -1764,11 +1768,17 @@ class VTParser {
           }
           return event;
         }
+        if (uc >= 0x80) {
+          // Invalid UTF-8 byte after ESC; discard rather than emitting negative key
+          state_ = State::Start;
+          buffer_.clear();
+          return event;
+        }
         // Alt + Key
         buffer_.push_back(c);
         state_ = State::Start;
         event.type = EventType::Key;
-        event.key = c;
+        event.key = uc;
         event.alt = true;
       }
     } else if (state_ == State::SS3) {
