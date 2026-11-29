@@ -1,9 +1,14 @@
 #pragma once
 
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "cpptui.hpp"
+#include "doctest.h"
 
 namespace cpptui_test {
 
@@ -172,6 +177,70 @@ inline Buffer render_widget(const std::shared_ptr<Widget> &root, int width,
     root->render(buf);
   }
   return buf;
+}
+
+/// Compare a Buffer's plain-text rendering against tests/snapshots/<name>.txt.
+/// Set UPDATE_SNAPSHOTS=1 in the environment to create or update golden files.
+inline void assert_buffer_snapshot(const std::string &name, const Buffer &buf) {
+  std::string actual = buffer_to_text(buf) + "\n";
+  std::filesystem::path snap_dir =
+      std::filesystem::path(CPPTUI_SOURCE_DIR) / "tests" / "snapshots";
+  std::filesystem::path snap_path = snap_dir / (name + ".txt");
+
+  const char *update_env = std::getenv("UPDATE_SNAPSHOTS");
+  bool update = update_env && update_env[0] != '\0' &&
+                std::string(update_env) != "0";
+
+  if (update) {
+    std::filesystem::create_directories(snap_dir);
+    std::ofstream out(snap_path, std::ios::binary | std::ios::trunc);
+    REQUIRE_MESSAGE(out.is_open(), "Failed to open snapshot for writing: "
+                                       << snap_path.string());
+    out.write(actual.data(), static_cast<std::streamsize>(actual.size()));
+    return;
+  }
+
+  std::ifstream in(snap_path, std::ios::binary);
+  REQUIRE_MESSAGE(in.is_open(),
+                  "Snapshot file missing: " << snap_path.string()
+                                            << " (run with UPDATE_SNAPSHOTS=1)");
+  std::stringstream ss;
+  ss << in.rdbuf();
+  std::string expected = ss.str();
+
+  // Normalize CRLF defensively in case a checkout converted line endings
+  std::string normalized;
+  normalized.reserve(expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    if (expected[i] == '\r' && i + 1 < expected.size() &&
+        expected[i + 1] == '\n') {
+      continue;
+    }
+    normalized.push_back(expected[i]);
+  }
+
+  if (actual != normalized) {
+    // Report the first differing line for quick debugging
+    std::istringstream a_ss(actual);
+    std::istringstream e_ss(normalized);
+    std::string a_line, e_line;
+    int line_no = 1;
+    while (true) {
+      bool a_ok = static_cast<bool>(std::getline(a_ss, a_line));
+      bool e_ok = static_cast<bool>(std::getline(e_ss, e_line));
+      if (!a_ok && !e_ok) break;
+      if (a_ok != e_ok || a_line != e_line) {
+        FAIL_CHECK("Snapshot mismatch in '"
+                   << name << "' at line " << line_no << ":\n  expected: ["
+                   << (e_ok ? e_line : "<EOF>") << "]\n  actual:   ["
+                   << (a_ok ? a_line : "<EOF>")
+                   << "]\nRun with UPDATE_SNAPSHOTS=1 to update.");
+        return;
+      }
+      line_no++;
+    }
+    CHECK(actual == normalized);
+  }
 }
 
 }  // namespace cpptui_test
