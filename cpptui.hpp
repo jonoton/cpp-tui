@@ -36,6 +36,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cpptui {
@@ -7163,7 +7164,9 @@ class Container : public Widget {
   }
 
   virtual bool on_event(const Event &event) override {
-    for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+    auto children_snapshot = children_;
+    for (auto it = children_snapshot.rbegin(); it != children_snapshot.rend();
+         ++it) {
       if ((*it)->visible && (*it)->on_event(event)) return true;
     }
     return false;
@@ -7615,11 +7618,13 @@ class ScrollableVertical : public Container {
     // consume clicks meant for sibling panes. This fixes unclickable areas
     // correlating with scroll position.
     if (event.is_mouse_event()) {
-      bool handled = false;
       int clip_top = y;
       int clip_bottom = y + height - 1;
 
-      for (auto it = children_.rbegin(); it != children_.rend() && !handled;
+      // Snapshot children because a child callback (e.g. TreeView::refresh)
+      // may rebuild children_ during on_event.
+      auto children_snapshot = children_;
+      for (auto it = children_snapshot.rbegin(); it != children_snapshot.rend();
            ++it) {
         if (!(*it)->visible) continue;
         // Only dispatch to children whose visual area overlaps our clipping
@@ -7628,9 +7633,8 @@ class ScrollableVertical : public Container {
         int child_bottom = (*it)->y + (*it)->height - 1;
         bool in_clip_range =
             !(child_bottom < clip_top || child_top > clip_bottom);
-        if (in_clip_range && (*it)->on_event(event)) handled = true;
+        if (in_clip_range && (*it)->on_event(event)) return true;
       }
-      if (handled) return true;
 
       // Handle scrollbar only for events within our bounds
       if (handle_scrollbar_event(event, x, y, width, height, content_height,
@@ -9003,6 +9007,9 @@ struct TreeNode {
   std::string user_data;
   std::string icon;  // Custom icon for this node
   Color color;       // Custom color for this node (default if empty/default)
+  bool has_children = false;  // True for lazy-loaded nodes before children populate
+
+  bool is_expandable() const { return has_children || !children.empty(); }
 
   TreeNode &add(const std::string &lbl) {
     children.push_back({lbl, {}, false, false, "", "", "", Color()});
@@ -9187,6 +9194,11 @@ class TreeView : public ScrollableVertical {
 
   TreeNode *get_selected_node() const { return selected_node_; }
 
+  void clear_selection() {
+    if (selected_node_) selected_node_->selected = false;
+    selected_node_ = nullptr;
+  }
+
   void set_selected_node(TreeNode *node) {
     if (selected_node_) selected_node_->selected = false;
     selected_node_ = node;
@@ -9227,7 +9239,7 @@ class TreeView : public ScrollableVertical {
         }
       } else if (event.is_nav_right()) {  // Right
         if (selected_node_) {
-          if (!selected_node_->children.empty()) {
+          if (selected_node_->is_expandable()) {
             if (!selected_node_->expanded) {
               selected_node_->expanded = true;
               if (on_expand) on_expand(selected_node_);
@@ -9235,7 +9247,8 @@ class TreeView : public ScrollableVertical {
             } else {
               // Already expanded, move down to first child if exists
               // Next node in visible list is the child
-              if (current_idx < (int)visible_nodes_.size() - 1) {
+              if (!selected_node_->children.empty() &&
+                  current_idx < (int)visible_nodes_.size() - 1) {
                 set_selected_node(visible_nodes_[current_idx + 1]);
               }
             }
@@ -9244,7 +9257,7 @@ class TreeView : public ScrollableVertical {
         }
       } else if (event.is_nav_left()) {  // Left
         if (selected_node_) {
-          if (selected_node_->expanded && !selected_node_->children.empty()) {
+          if (selected_node_->expanded && selected_node_->is_expandable()) {
             selected_node_->expanded = false;
             if (on_collapse) on_collapse(selected_node_);
             refresh();
@@ -9259,8 +9272,8 @@ class TreeView : public ScrollableVertical {
         }
       } else if (event.is_activate()) {  // Enter/Space
         if (selected_node_) {
-          // Toggle expansion if has children
-          if (!selected_node_->children.empty()) {
+          // Toggle expansion if expandable
+          if (selected_node_->is_expandable()) {
             selected_node_->expanded = !selected_node_->expanded;
             if (selected_node_->expanded && on_expand)
               on_expand(selected_node_);
@@ -9387,7 +9400,7 @@ class TreeView : public ScrollableVertical {
 
     std::string icon;
     if (node.icon.empty()) {
-      icon = node.children.empty()
+      icon = !node.is_expandable()
                  ? icon_leaf
                  : (node.expanded ? icon_expanded : icon_collapsed);
     } else {
@@ -9407,12 +9420,17 @@ class TreeView : public ScrollableVertical {
 
     TreeNode *ptr = &node;
     auto btn = std::make_shared<Button>(text, [this, ptr]() {
-      set_selected_node(ptr);
-      if (!ptr->children.empty()) {
-        ptr->expanded = !ptr->expanded;
-        refresh();
+      TreeView *self = this;
+      TreeNode *target = ptr;
+      auto submit_cb = self->on_submit;
+      if (target->is_expandable()) {
+        target->expanded = !target->expanded;
+        if (target->expanded && self->on_expand) self->on_expand(target);
+        if (!target->expanded && self->on_collapse) self->on_collapse(target);
+        self->set_selected_node(target);
       } else {
-        if (on_submit) on_submit(ptr);
+        self->set_selected_node(target);
+        if (submit_cb) submit_cb(target);
       }
     });
     btn->on_double_click = [this, ptr]() {
@@ -9450,22 +9468,43 @@ class FileExplorer : public Container {
 
   std::function<void(std::string)> on_file_selected;
 
+  std::shared_ptr<TreeView> tree_view() const { return tree_view_; }
+
   void refresh() {
+    tree_view_->clear_selection();
     tree_view_->root_nodes.clear();
     tree_view_->clear_children();
+    loaded_dirs_.clear();
 
-    std::filesystem::path p = std::filesystem::absolute(root_path_);
-    TreeNode root;
-    root.label = p.filename().string();
-    if (root.label.empty()) root.label = root_path_;
-    root.user_data = p.string();
-    root.expanded = true;
-    populate_node_recursive(root, p);
-    tree_view_->root_nodes.push_back(root);
+    try {
+      std::error_code abs_ec;
+      std::filesystem::path raw_p = utf8_to_path(root_path_);
+      std::filesystem::path p = std::filesystem::absolute(raw_p, abs_ec);
+      if (abs_ec) p = raw_p;
+
+      TreeNode root;
+      root.label = path_to_utf8(p.filename());
+      if (root.label.empty()) root.label = root_path_;
+      root.user_data = path_to_utf8(p);
+      root.has_children = true;
+      root.expanded = true;
+      populate_directory(root, p);
+      tree_view_->root_nodes.push_back(std::move(root));
+    } catch (...) {
+    }
+
+    tree_view_->on_expand = [this](TreeNode *node) {
+      if (!node || node->user_data.empty()) return;
+      if (loaded_dirs_.find(node->user_data) == loaded_dirs_.end()) {
+        populate_directory(*node, utf8_to_path(node->user_data));
+      }
+    };
 
     tree_view_->on_submit = [this](TreeNode *node) {
       if (on_file_selected && node && !node->user_data.empty()) {
-        if (!std::filesystem::is_directory(node->user_data)) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(utf8_to_path(node->user_data), ec) &&
+            !ec) {
           on_file_selected(node->user_data);
         }
       }
@@ -9487,29 +9526,51 @@ class FileExplorer : public Container {
  private:
   std::string root_path_;
   std::shared_ptr<TreeView> tree_view_;
+  std::unordered_set<std::string> loaded_dirs_;
 
-  void populate_node_recursive(TreeNode &node,
-                               const std::filesystem::path &path) {
+  static std::string path_to_utf8(const std::filesystem::path &p) {
+    auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+  }
+
+  static std::filesystem::path utf8_to_path(const std::string &s) {
+#if defined(__cpp_char8_t)
+    return std::filesystem::path(
+        std::u8string(reinterpret_cast<const char8_t *>(s.data()), s.size()));
+#else
+    return std::filesystem::u8path(s);
+#endif
+  }
+
+  void populate_directory(TreeNode &node, const std::filesystem::path &path) {
+    node.children.clear();
+    loaded_dirs_.insert(node.user_data);
+
     try {
-      for (const auto &entry : std::filesystem::directory_iterator(path)) {
+      std::error_code iter_ec;
+      std::filesystem::directory_iterator it(path, iter_ec);
+      std::filesystem::directory_iterator end;
+      while (!iter_ec && it != end) {
         TreeNode child;
-        child.label = entry.path().filename().string();
-        child.user_data = entry.path().string();
-        if (entry.is_directory()) {
+        child.label = path_to_utf8(it->path().filename());
+        child.user_data = path_to_utf8(it->path());
+        std::error_code dir_ec;
+        if (it->is_directory(dir_ec) && !dir_ec) {
           child.icon = "\U0001F4C1";  // Folder icon
-          populate_node_recursive(child, entry.path());
+          child.has_children = true;
         } else {
           child.icon = "\U0001F4C4";  // File icon
         }
-        node.children.push_back(child);
+        node.children.push_back(std::move(child));
+        it.increment(iter_ec);
       }
     } catch (...) {
     }
 
     std::sort(node.children.begin(), node.children.end(),
               [](const TreeNode &a, const TreeNode &b) {
-                bool a_is_dir = !a.children.empty();
-                bool b_is_dir = !b.children.empty();
+                bool a_is_dir = a.has_children;
+                bool b_is_dir = b.has_children;
                 if (a_is_dir != b_is_dir) return a_is_dir;
                 return a.label < b.label;
               });

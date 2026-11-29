@@ -297,6 +297,95 @@ TEST_SUITE("Widgets") {
     CHECK(buffer_to_text(expanded).find("util.hpp") != std::string::npos);
   }
 
+  TEST_CASE("FileExplorer lazily loads subdirectories on expand") {
+    GlobalReset guard;
+    namespace fs = std::filesystem;
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    fs::path tmp = fs::temp_directory_path() /
+                   ("cpptui_file_explorer_lazy_test_" + std::to_string(stamp));
+    struct Cleanup {
+      fs::path dir;
+      ~Cleanup() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+      }
+    } cleanup{tmp};
+
+    fs::remove_all(tmp);
+    fs::create_directories(tmp / "sub_a" / "nested");
+    fs::create_directories(tmp / "empty_dir");
+    {
+      std::ofstream(tmp / "root_file.txt") << "hello";
+      std::ofstream(tmp / "sub_a" / "child.txt") << "child";
+      std::ofstream(tmp / "sub_a" / "nested" / "deep.txt") << "deep";
+    }
+
+    auto explorer = std::make_shared<FileExplorer>(tmp.string());
+    auto tv = explorer->tree_view();
+    REQUIRE(tv->root_nodes.size() == 1);
+    const auto &children = tv->root_nodes[0].children;
+    REQUIRE(children.size() == 3);
+
+    // Directories (including empty_dir) sort before files, alphabetically
+    CHECK(children[0].label == "empty_dir");
+    CHECK(children[0].has_children);
+    CHECK(children[0].children.empty());
+
+    CHECK(children[1].label == "sub_a");
+    CHECK(children[1].has_children);
+    // Subdirectory must NOT be scanned until expanded
+    CHECK(children[1].children.empty());
+
+    CHECK(children[2].label == "root_file.txt");
+    CHECK_FALSE(children[2].has_children);
+
+    // Lay out and render so mouse hit-testing uses real widget coordinates.
+    // Row 0: root, Row 1: empty_dir, Row 2: sub_a, Row 3: root_file.txt.
+    render_widget(explorer, 40, 12);
+
+    // Click root_file.txt with mouse (press + release) to exercise TreeView
+    // button click -> set_selected_node -> refresh() without UAF.
+    std::string picked;
+    explorer->on_file_selected = [&](std::string p) { picked = p; };
+    CHECK(explorer->on_event(make_mouse_move(4, 3)));
+    CHECK(explorer->on_event(make_mouse_click(4, 3)));
+    CHECK(explorer->on_event(make_mouse_release(4, 3)));
+    CHECK(fs::path(picked).filename() == "root_file.txt");
+
+    // Click sub_a with mouse (hover -> press -> release) to lazily expand it
+    render_widget(explorer, 40, 12);
+    CHECK(explorer->on_event(make_mouse_move(4, 2)));
+    CHECK(explorer->on_event(make_mouse_click(4, 2)));
+    CHECK(explorer->on_event(make_mouse_release(4, 2)));
+    CHECK(tv->root_nodes[0].children[1].expanded);
+    REQUIRE(tv->root_nodes[0].children[1].children.size() == 2);
+    CHECK(tv->root_nodes[0].children[1].children[0].label == "nested");
+    CHECK(tv->root_nodes[0].children[1].children[0].has_children);
+    // Grandchild directory is still unloaded until expanded
+    CHECK(tv->root_nodes[0].children[1].children[0].children.empty());
+    CHECK(tv->root_nodes[0].children[1].children[1].label == "child.txt");
+
+    // Collapse and re-expand sub_a via keyboard; children must not duplicate
+    tv->set_selected_node(&tv->root_nodes[0].children[1]);
+    CHECK(tv->on_event(make_key(KEY_LEFT)));
+    CHECK_FALSE(tv->root_nodes[0].children[1].expanded);
+    CHECK(tv->on_event(make_key(KEY_RIGHT)));
+    CHECK(tv->root_nodes[0].children[1].expanded);
+    CHECK(tv->root_nodes[0].children[1].children.size() == 2);
+
+    // Selecting and activating a file via keyboard invokes on_file_selected
+    picked.clear();
+    tv->set_selected_node(&tv->root_nodes[0].children[1].children[1]);
+    CHECK(tv->on_event(make_key(KEY_ENTER)));
+    CHECK(fs::path(picked).filename() == "child.txt");
+
+    // Refreshing while a node is selected clears selection safely (no dangling pointer)
+    explorer->refresh();
+    CHECK(tv->get_selected_node() == nullptr);
+    render_widget(explorer, 40, 12);
+  }
+
   TEST_CASE("Tabs switching updates active tab and rendered content") {
     GlobalReset guard;
     auto tabs = std::make_shared<Tabs>();

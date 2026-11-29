@@ -46,13 +46,10 @@ def run_pty_example(
     rows: int = 34,
     settle_secs: float = 0.4,
     exit_timeout: float = 3.0,
-    cwd: str | None = None,
 ) -> tuple[bool, str]:
     pid, fd = pty.fork()
     if pid == 0:
         try:
-            if cwd:
-                os.chdir(cwd)
             fcntl.ioctl(
                 sys.stdout.fileno(),
                 termios.TIOCSWINSZ,
@@ -147,8 +144,6 @@ def main() -> int:
         return 2
 
     binaries = sys.argv[1:]
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    examples_dir = os.path.join(repo_root, "examples")
     passed = 0
     failed = 0
 
@@ -157,9 +152,7 @@ def main() -> int:
         if name in NON_INTERACTIVE:
             ok, msg = run_non_interactive(binary)
         else:
-            # Run editor inside examples/ so FileExplorer(".") doesn't scan build/vendor trees
-            cwd = examples_dir if name == "editor" else None
-            ok, msg = run_pty_example(binary, cwd=cwd)
+            ok, msg = run_pty_example(binary)
         status = "PASS" if ok else "FAIL"
         print(f"  [{status}] {name}: {msg}")
         if ok:
