@@ -91,6 +91,29 @@ cmake -S . -B build && cmake --build build
 
 Browse the [`examples/`](examples) folder, or see the [examples list](https://jonoton.github.io/cpp-tui/getting-started#examples) for what each program shows.
 
+## Testing
+
+Run the local unit and snapshot test suite (built with ASan/UBSan by default):
+
+```bash
+./scripts/test.sh                      # Linux / macOS (supports doctest filters like -tc="*VTParser*")
+./scripts/test.sh --update-snapshots   # Regenerate tests/snapshots/*.txt golden files
+./scripts/smoke.sh                     # Linux / macOS: build and PTY smoke-test all examples
+```
+
+On Windows PowerShell:
+
+```powershell
+.\scripts\test.ps1
+```
+
+Optional Clang libFuzzer harness for `VTParser` and UTF-8 utilities:
+
+```bash
+cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++ -DCPPTUI_BUILD_EXAMPLES=OFF -DCPPTUI_BUILD_TESTS=OFF -DCPPTUI_FUZZ=ON
+cmake --build build-fuzz --target fuzz_vtparser && ./build-fuzz/fuzz_vtparser -max_total_time=30
+```
+
 ## Documentation
 
 **[jonoton.github.io/cpp-tui](https://jonoton.github.io/cpp-tui/)** —
