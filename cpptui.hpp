@@ -16236,7 +16236,7 @@ class TablePaginated : public Container {
 					// Check if a row was clicked, and fire the on_click_ event
 					int clicked_row_vis = event.y - (y + 1);      // -1 for header
 					int ps = get_page_size();
-					int clicked_row_abs = current_page * ps + clicked_row_vis;
+					size_t clicked_row_abs = current_page * ps + clicked_row_vis;
 
 					if (clicked_row_vis < page_size && clicked_row_abs < rows.size())
 						on_click_(clicked_row_abs);
