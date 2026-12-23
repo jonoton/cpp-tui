@@ -16186,6 +16186,8 @@ class TablePaginated : public Container {
     add(input_page);
     add(btn_next);
     add(btn_last);
+
+    on_click_ = nullptr;
   }
 
   void set_on_click(std::function<void(int)> on_click) { on_click_ = on_click; }
@@ -16231,8 +16233,8 @@ class TablePaginated : public Container {
         if (input_page->on_event(event)) {
           input_page->set_focus(true);
           return true;
-        } else if (event.x >= x && event.x < x + width && event.y > y &&
-                    event.y < y + height - 2) {
+        } else if (on_click_ && event.x >= x && event.x < x + width 
+                    && event.y > y && event.y < y + height - 2) {
           // Check if a row was clicked, and fire the on_click_ event
           int clicked_row_vis = event.y - (y + 1);      // -1 for header
           int ps = get_page_size();
@@ -16364,7 +16366,7 @@ class TablePaginated : public Container {
         prev_page();
         return true;
       }
-      if (event.is_enter()) {
+      if (event.is_enter() && on_click_) {
         on_click_(selected_row_);
         return true;
       }
