@@ -1002,6 +1002,7 @@ table->auto_page_size = true; // fit rows to height
 |--------|-------------|
 | `next_page()` | Navigate to the next page |
 | `prev_page()` | Navigate to the previous page |
+| `set_on_click(void(int))` | Sets a callback for when a row is clicked. The index of the clicked row is passed as an argument. |
 
 <p class="back-to-top"><a href="#api-reference">↑ Back to top</a></p>
 
