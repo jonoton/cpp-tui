@@ -16232,17 +16232,17 @@ class TablePaginated : public Container {
           input_page->set_focus(true);
           return true;
         } else if (event.x >= x && event.x < x + width && event.y > y &&
-										event.y < y + height - 2) {
-					// Check if a row was clicked, and fire the on_click_ event
-					int clicked_row_vis = event.y - (y + 1);      // -1 for header
-					int ps = get_page_size();
-					size_t clicked_row_abs = current_page * ps + clicked_row_vis;
+                    event.y < y + height - 2) {
+          // Check if a row was clicked, and fire the on_click_ event
+          int clicked_row_vis = event.y - (y + 1);      // -1 for header
+          int ps = get_page_size();
+          size_t clicked_row_abs = current_page * ps + clicked_row_vis;
 
-					if (clicked_row_vis < page_size && clicked_row_abs < rows.size())
-						on_click_(clicked_row_abs);
+          if (clicked_row_vis < page_size && clicked_row_abs < rows.size())
+            on_click_(clicked_row_abs);
 
-					return true;
-				 } else {
+          return true;
+       } else {
           input_page->set_focus(false);
         }
       }
@@ -16364,10 +16364,10 @@ class TablePaginated : public Container {
         prev_page();
         return true;
       }
-			if (event.is_enter()) {
-				on_click_(selected_row_);
-				return true;
-			}
+      if (event.is_enter()) {
+        on_click_(selected_row_);
+        return true;
+      }
 
       int ps = get_page_size();
       int total_rows = (int)rows.size();
@@ -19029,4 +19029,4 @@ class ColorPicker : public Widget {
 };
 
 }  // namespace cpptui
-// vim:ts=2 sw=2
+// vim:ts=2 sw=2 et
