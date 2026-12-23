@@ -16186,7 +16186,11 @@ class TablePaginated : public Container {
     add(input_page);
     add(btn_next);
     add(btn_last);
+
+    on_click_ = nullptr;
   }
+
+  void set_on_click(std::function<void(int)> on_click) { on_click_ = on_click; }
 
   int get_page_size() const {
     if (auto_page_size) {
@@ -16229,7 +16233,18 @@ class TablePaginated : public Container {
         if (input_page->on_event(event)) {
           input_page->set_focus(true);
           return true;
-        } else {
+        } else if (on_click_ && event.x >= x && event.x < x + width 
+                    && event.y > y && event.y < y + height - 2) {
+          // Check if a row was clicked, and fire the on_click_ event
+          int clicked_row_vis = event.y - (y + 1);      // -1 for header
+          int ps = get_page_size();
+          size_t clicked_row_abs = current_page * ps + clicked_row_vis;
+
+          if (clicked_row_vis < page_size && clicked_row_abs < rows.size())
+            on_click_(clicked_row_abs);
+
+          return true;
+       } else {
           input_page->set_focus(false);
         }
       }
@@ -16351,9 +16366,14 @@ class TablePaginated : public Container {
         prev_page();
         return true;
       }
+      if (event.is_enter() && on_click_) {
+        on_click_(selected_row_);
+        return true;
+      }
 
       int ps = get_page_size();
       int total_rows = (int)rows.size();
+
 
       if (event.is_nav_up()) {  // Up
         if (selected_row_ > 0) {
@@ -16626,6 +16646,9 @@ class TablePaginated : public Container {
     layout_widget(btn_next);
     layout_widget(btn_last);
   }
+
+ private:
+  std::function<void(int)> on_click_;
 };
 
 /// @brief Efficient table for large datasets with scrolling
@@ -19008,3 +19031,4 @@ class ColorPicker : public Widget {
 };
 
 }  // namespace cpptui
+// vim:ts=2 sw=2 et
