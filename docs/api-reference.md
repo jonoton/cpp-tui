@@ -997,12 +997,13 @@ table->auto_page_size = true; // fit rows to height
 | `alternate_colors` | `bool` | Toggle zebra-striping |
 | `row_color_a` / `row_color_b` | `Color` | Custom zebra-stripe colors |
 | `border_color` | `Color` | Table inner border color |
+| `on_change` | callback(int) | Fired when the row selection changes |
+| `on_submit` | callback(int) | Fired when a row is submitted (using enter or double click) |
 
 | Method | Description |
 |--------|-------------|
 | `next_page()` | Navigate to the next page |
 | `prev_page()` | Navigate to the previous page |
-| `set_on_click(void(int))` | Sets a callback for when a row is clicked. The index of the clicked row is passed as an argument. |
 
 <p class="back-to-top"><a href="#api-reference">↑ Back to top</a></p>
 
