@@ -382,6 +382,34 @@ TEST_SUITE("Widgets") {
     CHECK(table->current_page == 0);
   }
 
+  TEST_CASE("TablePaginated keyboard navigation and submit") {
+    GlobalReset guard;
+    auto table = std::make_shared<TablePaginated>();
+    table->columns = {"ID", "Name"};
+    for (int i = 0; i < 10; ++i) {
+      table->add_row({std::to_string(i), "Row" + std::to_string(i)});
+    }
+    table->width = 24;
+    table->height = 5;  // 1 header + 4 visible rows
+    table->set_focus(true);
+
+    int last_changed = -1;
+    int submitted = -1;
+    table->on_change = [&](int idx) { last_changed = idx; };
+    table->on_submit = [&](int idx) { submitted = idx; };
+
+    for (int i = 0; i < 6; ++i) {
+      table->on_event(make_key(1066));  // Down
+    }
+    CHECK(last_changed == 6);
+
+    table->on_event(make_key(13));  // Enter
+    CHECK(submitted == 6);
+
+    Buffer buf = render_widget(table, 24, 5);
+    CHECK(buffer_row_text(buf, 0).find("Name") != std::string::npos);
+  }
+
   TEST_CASE("TreeView expand, collapse, and rendering") {
     GlobalReset guard;
     auto tree = std::make_shared<TreeView>();
