@@ -19037,4 +19037,3 @@ class ColorPicker : public Widget {
 };
 
 }  // namespace cpptui
-// vim:ts=2 sw=2 et
