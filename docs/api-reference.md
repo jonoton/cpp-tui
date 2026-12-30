@@ -997,6 +997,8 @@ table->auto_page_size = true; // fit rows to height
 | `alternate_colors` | `bool` | Toggle zebra-striping |
 | `row_color_a` / `row_color_b` | `Color` | Custom zebra-stripe colors |
 | `border_color` | `Color` | Table inner border color |
+| `on_change` | callback(int) | Fired when the row selection changes |
+| `on_submit` | callback(int) | Fired when a row is submitted (using enter or double click) |
 
 | Method | Description |
 |--------|-------------|

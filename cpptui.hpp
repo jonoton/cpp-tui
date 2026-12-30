@@ -16106,6 +16106,9 @@ class TablePaginated : public Container {
   std::vector<StyledText> columns;            ///< Column headers
   std::vector<std::vector<StyledText>> rows;  ///< Data rows
 
+  std::function<void(int)> on_change;  ///< Callback when selection changes
+  std::function<void(int)> on_submit;  ///< Callback on double-click or Enter
+
   int page_size = 5;  ///< Number of rows per page
   bool auto_page_size =
       false;             ///< If true, calculate page size based on height
@@ -16186,6 +16189,9 @@ class TablePaginated : public Container {
     add(input_page);
     add(btn_next);
     add(btn_last);
+
+    on_submit = nullptr;
+    on_change = nullptr;
   }
 
   int get_page_size() const {
@@ -16253,12 +16259,14 @@ class TablePaginated : public Container {
             if (selected_row_ > 0) {
               selected_row_--;
               if (selected_row_ < current_page * ps) prev_page();
+              if (on_change) on_change(selected_row_);
               return true;
             }
           } else if (event.mouse_wheel_down()) {  // Down
             if (selected_row_ < total_rows - 1) {
               selected_row_++;
               if (selected_row_ >= (current_page + 1) * ps) next_page();
+              if (on_change) on_change(selected_row_);
               return true;
             }
           }
@@ -16305,6 +16313,8 @@ class TablePaginated : public Container {
             if (abs_idx < (int)rows.size()) {
               selected_row_ = abs_idx;
               set_focus(true);  // Focus table to highlight header
+              if (on_change) on_change(selected_row_);
+              if (event.click_count >= 2 && on_submit) on_submit(selected_row_);
               return true;      // Selection changed
             }
           }
@@ -16351,6 +16361,13 @@ class TablePaginated : public Container {
         prev_page();
         return true;
       }
+      if (event.is_enter() && focused_) {
+        if (selected_row_ >= 0 && selected_row_ < (int)rows.size() &&
+            on_submit) {
+          on_submit(selected_row_);
+        }
+        return true;
+      }
 
       int ps = get_page_size();
       int total_rows = (int)rows.size();
@@ -16362,6 +16379,8 @@ class TablePaginated : public Container {
           if (selected_row_ < current_page * ps) {
             prev_page();
           }
+
+          if (on_change) on_change(selected_row_);
         }
         if (focused_) return true;  // Consume event when focused
       }
@@ -16372,6 +16391,8 @@ class TablePaginated : public Container {
           if (selected_row_ >= (current_page + 1) * ps) {
             next_page();
           }
+
+          if (on_change) on_change(selected_row_);
         }
         if (focused_) return true;  // Consume event when focused
       }
@@ -16381,6 +16402,10 @@ class TablePaginated : public Container {
           selected_row_ = std::max(0, selected_row_ - ps);
         } else {
           selected_row_ = 0;
+        }
+
+        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows) {
+          on_change(selected_row_);
         }
         return true;
       }
@@ -16392,12 +16417,20 @@ class TablePaginated : public Container {
         } else {
           selected_row_ = total_rows - 1;
         }
+
+        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows) {
+          on_change(selected_row_);
+        }
         return true;
       }
       if (event.is_nav_home()) {  // Home
         selected_row_ = 0;
         current_page = 0;
         update_input();
+
+        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows) {
+          on_change(selected_row_);
+        }
         return true;
       }
       if (event.is_nav_end()) {  // End
@@ -16405,6 +16438,10 @@ class TablePaginated : public Container {
         int total_pages = (total_rows + ps - 1) / ps;
         current_page = total_pages > 0 ? total_pages - 1 : 0;
         update_input();
+
+        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows) {
+          on_change(selected_row_);
+        }
         return true;
       }
     }
