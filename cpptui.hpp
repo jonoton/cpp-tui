@@ -16404,7 +16404,9 @@ class TablePaginated : public Container {
           selected_row_ = 0;
         }
 
-        if (on_change) on_change(selected_row_);
+        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows) {
+          on_change(selected_row_);
+        }
         return true;
       }
       if (event.is_view_scroll_down()) {  // PageDown (1002 often PGDN)
@@ -16416,8 +16418,9 @@ class TablePaginated : public Container {
           selected_row_ = total_rows - 1;
         }
 
-        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows)
+        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows) {
           on_change(selected_row_);
+        }
         return true;
       }
       if (event.is_nav_home()) {  // Home
@@ -16425,8 +16428,9 @@ class TablePaginated : public Container {
         current_page = 0;
         update_input();
 
-        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows)
+        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows) {
           on_change(selected_row_);
+        }
         return true;
       }
       if (event.is_nav_end()) {  // End
@@ -16435,8 +16439,9 @@ class TablePaginated : public Container {
         current_page = total_pages > 0 ? total_pages - 1 : 0;
         update_input();
 
-        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows)
+        if (on_change && selected_row_ >= 0 && selected_row_ < total_rows) {
           on_change(selected_row_);
+        }
         return true;
       }
     }
