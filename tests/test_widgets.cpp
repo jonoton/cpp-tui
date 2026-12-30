@@ -386,6 +386,7 @@ TEST_SUITE("Widgets") {
     GlobalReset guard;
     auto table = std::make_shared<TablePaginated>();
     table->columns = {"ID", "Name"};
+    table->auto_page_size = true;
 
     int last_changed = -1;
     int submitted = -1;
@@ -396,7 +397,7 @@ TEST_SUITE("Widgets") {
     table->on_event(make_key(13));  // Enter
     CHECK(submitted == -1);
 
-    table->on_event(make_key(281));  // PgDown
+    table->on_event(make_key(1002));  // PgDown
     CHECK(last_changed == -1);
 
     for (int i = 0; i < 10; ++i) {
