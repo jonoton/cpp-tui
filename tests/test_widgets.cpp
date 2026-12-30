@@ -386,19 +386,33 @@ TEST_SUITE("Widgets") {
     GlobalReset guard;
     auto table = std::make_shared<TablePaginated>();
     table->columns = {"ID", "Name"};
-    for (int i = 0; i < 10; ++i) {
-      table->add_row({std::to_string(i), "Row" + std::to_string(i)});
-    }
-    table->width = 24;
-    table->height = 5;  // 1 header + 4 visible rows
-    table->set_focus(true);
 
     int last_changed = -1;
     int submitted = -1;
     table->on_change = [&](int idx) { last_changed = idx; };
     table->on_submit = [&](int idx) { submitted = idx; };
 
-    for (int i = 0; i < 6; ++i) {
+    // check empty table
+    table->on_event(make_key(13));  // Enter
+    CHECK(submitted == -1);
+
+    table->on_event(make_key(281));  // PgDown
+    CHECK(last_changed == -1);
+
+    for (int i = 0; i < 10; ++i) {
+      table->add_row({std::to_string(i), "Row" + std::to_string(i)});
+    }
+    table->width = 24;
+    table->height = 8;
+    table->set_focus(true);
+
+    table->on_event(make_mouse_click(1, 2));  // Single click
+    CHECK(last_changed == 1);
+
+    table->on_event(make_mouse_click(1, 2, 2));  // Double click
+    CHECK(submitted == 1);
+
+    for (int i = 0; i < 5; ++i) {
       table->on_event(make_key(1066));  // Down
     }
     CHECK(last_changed == 6);
